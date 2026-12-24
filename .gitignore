@@ -1,0 +1,50 @@
+# Dependencies
+node_modules/
+__pycache__/
+*.pyc
+.Python
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
+venv/
+.venv/
+env/
+.langflow-venv/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Local runtime
+.langflow-env
+langflow/
+langflow-source/
+
+# Temporary files
+*.tmp
+*.bak
+*.backup
+test_tmp.txt
+
+# Build artifacts
+*.png
+*.jpg
+*.jpeg
+*.gif
+recording_frames/
+video-frames/
+tmp_*/
+
+# Project exports (keep only structure)
+exports/*.png
+exports/*.jpg
+
+# Logs
+*.log
+npm-debug.log*

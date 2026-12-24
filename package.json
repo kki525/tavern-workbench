@@ -1,0 +1,17 @@
+{
+  "name": "tavern-workbench",
+  "version": "1.0.0",
+  "description": "Local-first visual workbench for building SillyTavern character cards, world books and story assets",
+  "main": "server.py",
+  "scripts": {
+    "start": "python3 server.py --port 18765"
+  },
+  "keywords": [
+    "sillytavern",
+    "tavern",
+    "character-card",
+    "storytelling",
+    "creative-writing"
+  ],
+  "license": "MIT"
+}

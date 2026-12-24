@@ -1,0 +1,19 @@
+{
+  "format": "free-studio.workflow.v2",
+  "title": "通用酒馆模板工作台",
+  "style": "langflow-like-local",
+  "entry": "story",
+  "nodeKinds": {
+    "story": "剧情创作",
+    "model": "模型与预设",
+    "card": "人物卡生成",
+    "worldbook": "世界书生成",
+    "media": ["图片生成", "视频生成"],
+    "presentation": ["手机 UI 细节", "相册与照片", "手机运行"],
+    "adapter": ["正则与格式", "酒馆导出"]
+  },
+  "dropRecognition": ["SillyTavern chara/ccv3 PNG", "人物卡 JSON", "世界书 JSON", "模型预设 JSON", "正则 JSON", "文风 TXT/MD", "图片", "视频", "前端脚本"],
+  "bridge": {"command": "python3 server.py --port 18765", "url": "http://127.0.0.1:18765/api/health", "langflowProxy": "http://127.0.0.1:18765/api/langflow"},
+  "langflow": {"version": "1.14.1", "baseUrl": "http://127.0.0.1:7860", "components": "langflow/components/tavern_components.py", "manifest": "langflow/flow-manifest.json", "status": "可选：本机 LangFlow 运行时自动探测并桥接"},
+  "workspaceSurfaces": ["project-switcher", "agent-side-panel", "asset-dock", "phone-preview"]
+}
