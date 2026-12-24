@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#fff;color:#222;font:12px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}</style></head>
+<body>
+<div id="root"></div>
+<script>
+/* Component sandbox: runs creator HTML inside an iframe without same-origin access.
+   Only a whitelist API bridges to the host: getState() (unlocked view snapshot) and
+   on('turn'|'state', fn); emit('event', payload) is forwarded to the host logger. */
+(function(){
+  var pending=null, listeners={turn:[],state:[]}, latest={state:null};
+  function fire(kind){ (listeners[kind]||[]).forEach(function(fn){ try{fn(latest.state)}catch(e){} }); }
+  window.acquireTwApi=function(cb){
+    cb({
+      getState:function(){ return latest.state || {}; },
+      on:function(kind,fn){ (listeners[kind]=listeners[kind]||[]).push(fn); if(kind==='turn'&&latest.state)try{fn(latest.state)}catch(e){} },
+      emit:function(kind,payload){ parent.postMessage({type:'tw-sandbox-event',kind:kind,payload:payload},'*'); }
+    });
+  };
+  var root=document.getElementById('root');
+  window.addEventListener('message',function(ev){
+    var d=ev.data||{};
+    if(!d||d.type!=='tw-sandbox-init')return;
+    latest.state=d.state||{};
+    root.innerHTML='';
+    try{
+      var r=root.attachShadow?root.attachShadow({mode:'open'}):root; r.innerHTML='';
+      var holder=document.createElement('div'); holder.innerHTML=d.code||''; r.appendChild(holder);
+      var scripts=r.querySelectorAll? r.querySelectorAll('script') : [];
+      scripts.forEach(function(old){ var s=document.createElement('script'); s.textContent=old.textContent; old.parentNode.replaceChild(s,old); });
+      if(window.acquireTwApi) fire('state');
+      parent.postMessage({type:'tw-sandbox-ready'},'*');
+    }catch(e){ root.textContent='组件渲染失败：'+e.message; }
+  });
+  window.addEventListener('message',function(ev){
+    var d=ev.data||{};
+    if(!d||d.type!=='tw-sandbox-update')return;
+    latest.state=d.state||latest.state; fire('turn');
+  });
+  parent.postMessage({type:'tw-sandbox-hello'},'*');
+})();
+</script>
+</body></html>
