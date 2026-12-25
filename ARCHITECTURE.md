@@ -91,3 +91,10 @@ python3 server.py --port 18765
 - **可自定义**：创作台 → 「界面框架」页。配色逐项取色/填值 → 全部通过 CSS 变量 `--fw-*` 即时生效；字体、圆角可改；13 个图标槽位可下拉换现有图标或『换…』上传 PNG/SVG（≤600KB，SVG 拒 script）；「保存并应用」持久化到 `framework/feitu-wasteland.json`；「恢复默认」还原。
 - API：`GET /api/framework`（当前框架 + 图标清单）· `PUT /api/framework`（校验颜色/圆角后保存）· `POST /api/framework/reset` · `POST /api/framework/icon`（上传）· `GET /api/framework/icon/<file>`。
 - 高手扩展：导出框架 JSON 改 `id/name` 后放到 `framework/<id>.json`，即新增一套主题。
+
+
+## 15. 主动消息 + AI 自主调度 + 渐进人格（2026-12-25）
+
+- **§15 后端主动消息**：`proactiveJobs`/`proactiveLog` 存存档；`schedule_proactive`（手动预约/去重）、`fire_proactive`（落库到小手机 `chats` 或主楼、未读计数、免打扰/日上限/连续 3 条未读暂停、未解锁角色 0 剧透）、`proactive_tick`（server daemon worker 每 30s 扫到期）、`ack_proactive`（已读）。试聊页顶部「主动消息」条可预约/立即发。
+- **AI 自主调度**：生成 Agent 多一个工具 `schedule_followup({characterId, afterMinutes, brief})`（也兼容 `<预约 角色, 分钟, 方向>` 标签）；流水线在正文校验后把提案过规则（角色必须已解锁、同轮同角色同 brief 去重、afterMinutes 夹在 1–30 分钟、brief 必填），通过的写入 `proactiveJobs`（`source:"ai"`），到点照常由 worker 生成落库；未通过的写入 `turn.followups` 与调度单日志。无字段不调度。
+- **渐进人格**：角色可加 `stages:[{minChapter?, minAffection?, note, fewShot?[]}]`；组提示词时只注入当前阶段命中的 `note`/`fewShot`，防提示词膨胀；剧情阶段变动后自动切换。

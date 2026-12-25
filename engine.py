@@ -678,6 +678,21 @@ class Gateway:
         return {"ok": True, "models": ids}
 
 
+def char_stage(story: Dict[str, Any], state: Dict[str, Any], c: Dict[str, Any]) -> Dict[str, Any]:
+    """渐进人格：按章节/关系阶段，只取当前阶段的细节（stages 数组：{minChapter?, minAffection?, note, fewShot?[]}）。"""
+    stages = c.get("stages") or []
+    if not stages:
+        return {}
+    ch = as_number(state.get("chapter"), 1)
+    rel = (state.get("relationships") or {}).get(c.get("id")) or {}
+    aff = as_number(rel.get("affection"), as_number((c.get("initialRelationship") or {}).get("affection"), 0))
+    cur = {}
+    for stg in stages:
+        if as_number(stg.get("minChapter"), 0) <= ch and as_number(stg.get("minAffection"), -999) <= aff:
+            cur = stg
+    return cur
+
+
 def state_for_prompt(story: Dict[str, Any], state: Dict[str, Any]) -> str:
     lines = ["当前章节：第 %s 章 %s" % (state.get("chapter"), chapter_name(story, state.get("chapter")))]
     if state.get("scene"):
@@ -708,6 +723,13 @@ def build_writer_system(story: Dict[str, Any], state: Dict[str, Any], selected_l
             block += "\n  性格：" + str(c.get("personality"))
         if c.get("speech"):
             block += "\n  说话方式：" + str(c.get("speech"))
+        stg = char_stage(story, state, c)
+        if stg.get("note"):
+            block += "\n  当前阶段：" + str(stg.get("note"))
+        if stg.get("fewShot"):
+            fs = stg.get("fewShot") or []
+            if fs:
+                block += "\n  口吻示例：" + " / ".join("「%s」" % str(x)[:80] for x in fs[:3])
         char_blocks.append(block)
     lore_blocks = []
     for e in selected_lore:
@@ -716,6 +738,8 @@ def build_writer_system(story: Dict[str, Any], state: Dict[str, Any], selected_l
     rules.append("只能使用下方「已解锁人物」「本轮设定」「已解锁设定」中给出的事实；不要提及、猜测或剧透未解锁的人物和真相。")
     rules.append("正文使用第二人称或第三人称均可，但必须符合文风与故事配置。")
     rules.append("需要改变状态（推进章节、解锁人物或设定、修改数值、标记事件）时，必须调用 propose_state_change 工具；不要在正文里写出变量格式。")
+    if (story.get("proactive") or {}).get("aiSchedule", True):
+        rules.append("如果本轮剧情自然留下“稍后再联系/等对方消息/过一会儿告诉你”的悬念，可调用 schedule_followup 预约一条稍后主动发到小手机的短消息（afterMinutes 1–30）；没有这种时机就不要调用，不要强行预约。")
     system = NL.join(rules)
     system += "\n\n## 故事\n标题：%s\n%s" % (story.get("title"), story.get("premise") or "")
     if char_blocks:
@@ -749,6 +773,34 @@ STATE_CHANGE_TOOL = {
         },
     },
 }
+
+
+SCHEDULE_FOLLOWUP_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "schedule_followup",
+        "description": "预约一条该角色的主动消息（稍后发到小手机）。本轮剧情自然留下悬念/角色说要稍后再联系时才调用；普通回合不要调。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "characterId": {"type": "string", "description": "要发消息的角色 id（必须已解锁）"},
+                "afterMinutes": {"type": "number", "description": "多少分钟后发（1–30，超过 30 按 30）"},
+                "brief": {"type": "string", "description": "这条主动消息写什么方向（一句话）"},
+            },
+            "required": ["characterId", "afterMinutes", "brief"],
+        },
+    },
+}
+
+
+def parse_followup_from_text(text: str) -> List[Dict[str, Any]]:
+    out = []
+    for m in re.finditer(r"<预约\s+([\w\-]+)\s*[,，]\s*(\d{1,4})\s*[,，]\s*([^>]{1,200})>", text or ""):
+        try:
+            out.append({"characterId": m.group(1), "afterMinutes": float(m.group(2)), "brief": m.group(3).strip()})
+        except ValueError:
+            pass
+    return out
 
 
 def parse_changes_from_text(text: str) -> List[Dict[str, Any]]:
@@ -1400,6 +1452,7 @@ class Engine:
                 text, raw_changes = dry_run_writer(story, state, user_text, selected_lore, brief, save.get("memoryStruct") or {})
                 gen_meta = {"simulated": True, "toolCalls": 0}
                 asm = None
+                followups = []
                 sched.append({"agent": "生成", "mode": "本地模拟（未配置网关）", "note": "正文由本地模拟器产出；本轮 tool calls=0；总模型调用 0 次"})
             else:
                 gw_for_step = self._route_gateway(story, payload, "writer")
@@ -1415,7 +1468,7 @@ class Engine:
                         temperature=float(payload.get("temperature", sampling.get("temperature", 0.8))),
                         # reasoning models spend part of max_tokens on hidden reasoning; floor keeps the prose from being cut off
                         max_tokens=int(payload.get("maxTokens", max(int(sampling.get("max_tokens") or 1400), 2048))),
-                        tools=[STATE_CHANGE_TOOL],
+                        tools=[STATE_CHANGE_TOOL, SCHEDULE_FOLLOWUP_TOOL],
                         messages=asm["messages"],
                     )
                 except GatewayError as exc:
@@ -1424,6 +1477,7 @@ class Engine:
                     save.setdefault("gatewayErrors", []).append({"turnId": turn_id, "error": str(exc), "at": now_iso()})
                     sched.append({"agent": "生成", "mode": "网关失败 → 本地模拟降级", "note": str(exc)[:200]})
                     text, raw_changes = dry_run_writer(story, state, user_text, selected_lore, brief, save.get("memoryStruct") or {}, str(exc))
+                    followups = []
                     simulate = True
                     gen_meta = {"simulated": True, "toolCalls": 0, "gatewayError": str(exc)[:300],
                                 "messages": [{"role": m.get("role"), "content": str(m.get("content") or "")[:4000]} for m in asm["messages"]]}
@@ -1431,19 +1485,27 @@ class Engine:
                     model_calls += 1
                     raw_text = resp.get("content") or ""
                     raw_changes = []
+                    followups = []
                     for call in resp.get("toolCalls") or []:
                         fn = call.get("function") or {}
-                        if fn.get("name") != "propose_state_change":
-                            continue
                         try:
                             args = json.loads(fn.get("arguments") or "{}")
-                            if isinstance(args, dict):
-                                raw_changes.append(args)
                         except ValueError:
-                            pass
+                            continue
+                        if not isinstance(args, dict):
+                            continue
+                        if fn.get("name") == "propose_state_change":
+                            raw_changes.append(args)
+                        elif fn.get("name") == "schedule_followup":
+                            followups.append(args)
                     if not raw_changes:
                         raw_changes = parse_changes_from_text(raw_text)
-                    text = strip_json_block(raw_text).strip() or "（模型本轮未输出正文，仅提交了状态变更或空回复；可在「调度单」日志查看工具调用）"
+                    if not followups:
+                        text_wo = strip_json_block(raw_text)
+                        followups = parse_followup_from_text(raw_text)
+                    text = strip_json_block(raw_text).strip()
+                    if not text:
+                        text = "（模型本轮未输出正文，仅提交了状态变更或空回复；可在「调度单」日志查看工具调用）"
                     gen_meta = {"simulated": False, "toolCalls": len(resp.get("toolCalls") or []),
                                 "usage": resp.get("usage"), "model": gw_for_step.model, "route": chosen_route,
                                 "systemPrompt": asm["messages"][-1]["content"] if asm and asm.get("messages") else "",
@@ -1510,7 +1572,7 @@ class Engine:
                         "你是故事生成 Agent。上一版正文提到了未解锁人物，请重写正文：不得出现这些名字或其暗示，不得剧透。仍然只写正文，状态变更只走 propose_state_change 工具。",
                         "禁止提及：%s\n需重写的正文：\n%s\n\n补充规则：\n%s" % ("、".join(leaks), text, (asm or {}).get("messages", [{}])[0].get("content", "")[:1200]),
                         temperature=float(cfg.get("sampling", {}).get("temperature", 0.8)), max_tokens=int(cfg.get("sampling", {}).get("max_tokens", 1400)),
-                        tools=[STATE_CHANGE_TOOL])
+                        tools=[STATE_CHANGE_TOOL, SCHEDULE_FOLLOWUP_TOOL])
                     model_calls += 1
                     cand = strip_json_block(rresp.get("content") or "").strip()
                     new_changes = []
@@ -1541,6 +1603,45 @@ class Engine:
                 len(accepted), len(rejected), "，泄露告警 %d" % len(leaks) if leaks else "",
                 "，打回重写 %d 次" % rewrite_attempts if rewrite_attempts else "")})
 
+            # ⑤b AI 自主调度（§15 附录）：模型 schedule_followup / <预约> 标签 → 规则校验 → 写入 proactiveJobs
+            followup_log = []
+            if followups and not simulate:
+                try:
+                    from datetime import datetime as _dt, timedelta as _td
+                    unlocked_for_follow = set(((state.get("unlocked") or {}).get("characters") or []) + [str((state.get("persona") or {}).get("id") or "player")])
+                    max_min = min(30.0, float((cfg.get("proactive") or {}).get("aiMaxMinutes") or 30))
+                    default_phone = list((story.get("phone") or {}).get("chats", {}).keys())
+                    existing = save.setdefault("proactiveJobs", [])
+                    for fu in followups[-2:]:
+                        cid = str(fu.get("characterId") or "").strip()
+                        fu_ok, fu_reason = True, ""
+                        if cid not in unlocked_for_follow:
+                            fu_ok, fu_reason = False, "人物未解锁（零剧透）"
+                        else:
+                            try:
+                                mins = max(1.0, min(max_min, float(fu.get("afterMinutes") or 10)))
+                            except (TypeError, ValueError):
+                                mins = 10.0
+                            dkey = "%s:%s:%s" % (turn_index, cid, fu.get("brief", "")[:30])
+                            if any(j.get("dedupeKey") == dkey for j in existing):
+                                fu_ok, fu_reason = False, "去重"
+                            elif not (fu.get("brief") or "").strip():
+                                fu_ok, fu_reason = False, "缺少 brief"
+                        if fu_ok:
+                            fire = _dt.now() + _td(minutes=mins)
+                            job = {"id": new_id("job"), "saveId": save_id, "characterId": cid, "channel": "phone",
+                                   "brief": str(fu.get("brief") or "")[:400], "dedupeKey": "ai:%s:%s:%s" % (turn_index, cid, str(fu.get("brief") or "")[:30]),
+                                   "fireAt": fire.timestamp(), "fireAtIso": fire.isoformat(timespec="seconds"),
+                                   "status": "pending", "createdAt": now_iso(), "source": "ai"}
+                            existing.append(job)
+                            followup_log.append({"ok": True, "jobId": job["id"], "characterId": cid, "afterMinutes": mins, "brief": job["brief"][:80]})
+                            sched.append({"agent": "主动调度", "mode": "AI 结构化工具调度", "note": "%s 预约 %s 分钟后：%s" % (cid, int(mins), job["brief"][:40])})
+                        else:
+                            followup_log.append({"ok": False, "characterId": cid, "reason": fu_reason})
+                            sched.append({"agent": "主动调度", "mode": "拒绝", "note": "%s：%s" % (cid or "?", fu_reason)})
+                except Exception as exc:  # noqa: BLE001
+                    sched.append({"agent": "主动调度", "mode": "失败（不影响正文）", "note": str(exc)[:120]})
+
             # ⑥ asset triggers (rule engine)
             fired = save.get("firedAssets") or {}
             existing_assets = {m.get("assetId") for m in save.get("messages") or [] if m.get("kind") == "asset"}
@@ -1559,7 +1660,7 @@ class Engine:
                 "brief": brief, "styleIssues": style_issues, "validation": validation,
                 "retrieval": {"queries": retrieval_queries, "selected": [e.get("id") for e in selected_lore] if isinstance(selected_lore, list) else [],
                               "log": retrieval_log},
-                "assets": asset_hits, "triggerLog": trigger_log, "schedule": sched,
+                "assets": asset_hits, "triggerLog": trigger_log, "schedule": sched, "followups": followup_log,
                 "generation": gen_meta, "assemble": asm["audit"] if asm else None, "toolBudget": tool_budget,
                 "before": before,
             }
