@@ -61,3 +61,8 @@ npm-debug.log*
 !phone/**
 !framework/icons/
 !framework/icons/**
+
+# Runtime data (saves written by running the workbench); keep only the bundled seed stories
+data/*
+!data/seed/
+!data/seed/**

@@ -1120,6 +1120,7 @@ class Engine:
             self.stories["sample_ruins"] = build_sample_story()
             self.saves["sample_ruins"] = {}
             self._save_stories()
+        self._seed_from_dir(self.data_dir / "seed")
         # schema evolution: make sure new pipeline/budget fields exist on stories saved by earlier builds
         for _st in self.stories.values():
             _pipe = _st.setdefault("pipeline", {})
@@ -1132,6 +1133,44 @@ class Engine:
             for _k, _v in DEFAULT_BUDGET.items():
                 _b.setdefault(_k, _v)
             _st.setdefault("agentModels", {})
+
+    def _seed_from_dir(self, seed_dir: Path) -> None:
+        """首次启动带上随仓库发布的示例故事与演示存档（data/seed/*.json，*.demo-save.json 为存档）。"""
+        if not seed_dir.exists():
+            return
+        changed = False
+        for f in sorted(seed_dir.glob("*.json")):
+            if f.name.endswith(".demo-save.json"):
+                continue
+            try:
+                st = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            sid = st.get("id")
+            if not sid:
+                continue
+            if sid not in self.stories:
+                self.stories[sid] = st
+                self.saves.setdefault(sid, {})
+                changed = True
+            demo = seed_dir / (sid + ".demo-save.json")
+            if demo.exists() and not self.saves.get(sid):
+                try:
+                    sv = json.loads(demo.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(sv, dict) and sv.get("id"):
+                    sv.pop("pending", None)
+                    self.saves.setdefault(sid, {})[sv["id"]] = sv
+                    changed = True
+        if changed:
+            self._save_stories()
+            self._save_saves_all()
+
+    def _save_saves_all(self) -> None:
+        tmp = self.saves_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.saves, ensure_ascii=False), encoding="utf-8")
+        os.replace(str(tmp), str(self.saves_file))
 
     # ---------------- persistence ----------------
     def _load(self) -> None:
