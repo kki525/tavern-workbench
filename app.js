@@ -637,10 +637,24 @@ function renderPlayer() {
   const comps = (v.components || []).filter(c => c.unlocked);
   const sandboxes = comps.filter(c => c.sandboxCode);
   const builtin = comps.filter(c => !c.sandboxCode);
-  html += '<div class="phone-wrap"><div><div class="phone"><div class="top"><span>21:10</span><span>▮▮▮ ⌁</span></div><div class="title">小手机</div><div class="body" id="phoneBody"></div><div class="nav" id="phoneNav"></div></div></div><div class="components-col" id="sandboxMount"></div></div>';
+  // 小手机（miniphone-final-package）内置组件：整屏粉白格子 + 状态栏小狗踢球 + 7 个 App + AI 悬浮按钮
+  const useMini = comps.some(c => c.componentId === 'phone.mini' || c.componentId === 'phone.miniphone');
+  if (useMini) {
+    html += '<div class="mini-wrap"><div class="mini-left"><div id="miniPhoneHost"></div><div class="small muted" style="text-align:center;margin-top:6px">小手机 · 拖动右下角女孩可移动，点她打开 AI；点任意 App 图标上方会弹出圣诞角标</div></div><div class="components-col" id="sandboxMount"></div></div>';
+  } else {
+    html += '<div class="phone-wrap"><div><div class="phone"><div class="top"><span>21:10</span><span>▮▮▮ ⌁</span></div><div class="title">小手机</div><div class="body" id="phoneBody"></div><div class="nav" id="phoneNav"></div></div></div><div class="components-col" id="sandboxMount"></div></div>';
+  }
   html += '</div>';
   view.innerHTML = html;
-
+  if (useMini && window.PhoneShell) {
+    const host = $('#miniPhoneHost');
+    state.miniPhone = PhoneShell.mount(host, {
+      view: Object.assign({}, v, {flags: (state.save && state.save.state && Object.keys(state.save.state.flags || {}).filter(k => state.save.state.flags[k])) || []}),
+      onAi: () => { switchTab('chat'); const inp = $('#chatInput'); if (inp) { inp.focus(); inp.placeholder = '跟 AI 说你想做什么（例如：帮我把这段剧情写下去）'; } toast('已切到试聊，和 AI 对话'); },
+      onEvent: (ev) => toast('小手机事件：' + ev.kind + (ev.text ? ' · ' + ev.text : '')),
+    });
+  }
+  if (useMini) { if (!comps.some(c => c.sandboxCode)) return; }
   // phone apps from component registry present in story
   const apps = [];
   if (builtin.some(c => c.componentId === 'phone.moments')) apps.push({key: 'moments', label: '朋友圈'});
@@ -649,7 +663,7 @@ function renderPlayer() {
   if (builtin.some(c => c.componentId === 'phone.contacts')) apps.push({key: 'contacts', label: '通讯录'});
   if (builtin.some(c => c.componentId === 'phone.forum')) apps.push({key: 'forum', label: '论坛'});
   if (builtin.some(c => c.componentId === 'status.bar')) apps.push({key: 'status', label: '状态'});
-  const nav = $('#phoneNav'); const body = $('#phoneBody');
+  const nav = $('#phoneNav'); const body = $('#phoneBody'); if (!nav || !body) { mountSandboxes(); return; }
   const drawApp = key => {
     if (key === 'moments') body.innerHTML = v.moments.map(m => '<div class="moment"><b>' + esc(m.author) + '</b>' + esc(m.text) + '<br><small>' + esc(m.time || '') + '</small></div>').join('') || '<div class="empty">暂无动态</div>';
     else if (key === 'album') body.innerHTML = v.album.length ? '<div class="album-grid">' + v.album.map(a => '<div class="pic" style="' + (a.url ? 'background-image:url(\'' + esc(a.url) + '\')' : '') + '">' + esc(a.title) + '</div>').join('') + '</div>' : '<div class="empty">相册里还没有已解锁的照片（CG 触发后出现）</div>';
@@ -663,8 +677,9 @@ function renderPlayer() {
   $$('button', nav).forEach(b => b.onclick = () => drawApp(b.dataset.app));
   if (apps.length) drawApp(apps[0].key); else body.innerHTML = '<div class="empty">故事里还没有添加小手机组件</div>';
 
-  // sandbox components mount
-  const mount = $('#sandboxMount');
+  mountSandboxes();
+  function mountSandboxes() {
+  const mount = $('#sandboxMount'); if (!mount) return;
   sandboxes.forEach(c => {
     const card = document.createElement('div'); card.className = 'compcard';
     card.innerHTML = '<h4>' + esc(c.props.title || c.name) + ' · 沙箱组件</h4>';
@@ -674,6 +689,7 @@ function renderPlayer() {
     frame.onload = () => setTimeout(sendState, 120);
     frame.addEventListener('load', () => { frame.dataset.ready = '1'; });
   });
+  }
 }
 function sandboxState() {
   const v = state.view || {};

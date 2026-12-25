@@ -273,3 +273,10 @@ table.tb th{color:var(--muted);font-weight:500;font-size:10.5px}
 .gwbar input::placeholder{color:var(--fw-muted)}
 select option{background:#1b1a33;color:#e7e3f3}
 input[type=file]{color:var(--fw-muted)}
+
+/* ---------- 小手机（miniphone-final-package）：整屏组件 ---------- */
+.mini-wrap{display:grid;grid-template-columns:minmax(260px,330px) minmax(0,1fr);gap:16px;align-items:start;margin-top:12px}
+.mini-left{max-width:330px;width:100%;margin:0 auto}
+#miniPhoneHost{border-radius:34px;overflow:hidden;border:9px solid #1d1f20;box-shadow:0 14px 34px rgba(0,0,0,.55),0 0 24px rgba(167,149,216,.18);background:#f6e8ec;width:100%}
+#miniPhoneHost .twp-host{border-radius:0}
+@media(max-width:900px){.mini-wrap{grid-template-columns:1fr}.mini-left{max-width:330px}}

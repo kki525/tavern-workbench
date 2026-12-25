@@ -1,0 +1,93 @@
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+.root{position:relative;width:100%;container-type:inline-size;--u:calc(100cqw/1008);aspect-ratio:1008/2224;background:url(/phone/background-plaid.png) center/cover no-repeat;overflow:hidden;font-family:"PingFang SC","Microsoft YaHei",sans-serif;color:#4a4145;user-select:none}
+.sbar{position:relative;z-index:4;height:calc(96*var(--u));display:flex;align-items:center;justify-content:space-between;padding:calc(16*var(--u)) calc(32*var(--u)) 0}
+.time{font-size:calc(40*var(--u));font-weight:800;color:#5b5057;letter-spacing:calc(1*var(--u))}
+.dog{position:relative;width:calc(124*var(--u));height:calc(76*var(--u));display:flex;align-items:center;justify-content:center;font-size:calc(74*var(--u));line-height:1}
+.dog .d{display:block;animation:bob 1.1s ease-in-out infinite}
+.ball{position:absolute;right:0;bottom:0;width:calc(42*var(--u));height:calc(42*var(--u));border-radius:50%;background:radial-gradient(circle at 32% 30%,#fff,#e6dbe2);display:flex;align-items:center;justify-content:center;font-size:calc(30*var(--u));animation:kick 1.1s ease-in-out infinite;box-shadow:0 calc(2*var(--u)) calc(8*var(--u)) rgba(90,75,85,.25)}
+@keyframes bob{0%,100%{transform:translateY(calc(-4*var(--u)))}50%{transform:translateY(calc(4*var(--u)))}}
+@keyframes kick{0%{transform:translateX(calc(-16*var(--u)))}50%{transform:translateX(0)}100%{transform:translateX(calc(-16*var(--u)))}}
+.sig{display:flex;align-items:center;gap:calc(12*var(--u));font-size:calc(32*var(--u))}
+.grid{position:absolute;top:calc(170*var(--u));left:calc(22*var(--u));right:calc(22*var(--u));display:grid;grid-template-columns:repeat(4,1fr);gap:calc(34*var(--u)) calc(12*var(--u))}
+.app{display:flex;flex-direction:column;align-items:center;gap:calc(12*var(--u));cursor:pointer}
+.appicon{position:relative;width:calc(212*var(--u));height:calc(212*var(--u));border-radius:calc(48*var(--u));background:linear-gradient(160deg,#fff,#f6e6ec);box-shadow:0 calc(6*var(--u)) calc(18*var(--u)) rgba(90,75,85,.18);display:flex;align-items:center;justify-content:center;font-size:calc(104*var(--u));transition:transform .12s}
+.app:active .appicon{transform:scale(.93)}
+.bnum{position:absolute;top:calc(-14*var(--u));right:calc(-14*var(--u));min-width:calc(56*var(--u));height:calc(56*var(--u));padding:0 calc(12*var(--u));border-radius:calc(28*var(--u));background:#e8617a;color:#fff;font-size:calc(32*var(--u));font-weight:800;display:none;align-items:center;justify-content:center;box-shadow:0 calc(4*var(--u)) calc(12*var(--u)) rgba(190,70,100,.42)}
+.bnum.on{display:flex}
+.appname{font-size:calc(26*var(--u));font-weight:600;color:#5a4d55}
+.chip{position:absolute;left:calc(40*var(--u));right:calc(40*var(--u));top:calc(780*var(--u));padding:calc(18*var(--u)) calc(30*var(--u));border-radius:calc(30*var(--u));background:rgba(255,255,255,.62);display:flex;align-items:center;gap:calc(14*var(--u));font-size:calc(26*var(--u));color:#6a5a63;box-shadow:0 calc(4*var(--u)) calc(16*var(--u)) rgba(120,90,110,.14)}
+.chip b{font-size:calc(28*var(--u));font-weight:800;color:#c0577a;white-space:nowrap}
+.chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ai{position:absolute;right:calc(30*var(--u));bottom:calc(70*var(--u));width:calc(191*var(--u));height:calc(191*var(--u));border-radius:50%;background:radial-gradient(circle at 32% 28%,#fff,#ffd9e5 55%,#f2b3ca);box-shadow:0 calc(10*var(--u)) calc(26*var(--u)) rgba(140,80,110,.32);display:flex;align-items:center;justify-content:center;font-size:calc(86*var(--u));cursor:grab;touch-action:none;z-index:6;animation:float 2.8s ease-in-out infinite}
+.ai.drag{animation:none;cursor:grabbing}
+@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(calc(-12*var(--u)))}}
+</style>
+<div class="root" id="root">
+  <div class="sbar">
+    <div class="time" id="clock">9:41</div>
+    <div class="dog"><span class="d">🐶</span><span class="ball">⚽</span></div>
+    <div class="sig"><span>📶</span><span>🔋</span></div>
+  </div>
+  <div class="grid" id="grid"></div>
+  <div class="chip" id="chip"></div>
+  <div class="ai" id="ai">🫧</div>
+</div>
+<script>
+window.acquireTwApi(function(api){
+  var grid=document.getElementById('grid');
+  var chip=document.getElementById('chip');
+  var APPS=[
+    ['album','🖼️','相册'],['moments','🌙','朋友圈'],['forum','💬','论坛'],['chats','📮','消息'],
+    ['contacts','👥','联系人'],['vars','🎀','属性'],['flags','🚩','标签'],['scene','🎬','场景']
+  ];
+  grid.innerHTML=APPS.map(function(a){
+    return '<div class="app"><div class="appicon">'+a[1]+
+      '<span class="bnum" data-k="'+a[0]+'"></span></div><div class="appname">'+a[2]+'</div></div>';
+  }).join('');
+  var badgeEls={};
+  grid.querySelectorAll('.bnum').forEach(function(el){badgeEls[el.dataset.k]=el;});
+
+  function render(){
+    var s=api.getState()||{};
+    var C={
+      album:(s.album||[]).length,
+      moments:(s.moments||[]).length,
+      forum:(s.forum||[]).length,
+      chats:(s.contacts||[]).length,
+      contacts:(s.contacts||[]).length,
+      vars:(s.vars||[]).length,
+      flags:(s.flags||[]).length,
+      scene:(s.characters||[]).length
+    };
+    Object.keys(badgeEls).forEach(function(k){
+      var n=C[k]||0, el=badgeEls[k];
+      el.textContent=n>99?'99+':String(n);
+      el.classList.toggle('on',n>0);
+    });
+    var name=s.chapterName||s.chapter||'未命名章节';
+    var sc=s.scene||'还没有进入场景';
+    chip.textContent='';
+    var b=document.createElement('b');b.textContent=name;chip.appendChild(b);
+    var sp=document.createElement('span');sp.textContent=sc;chip.appendChild(sp);
+  }
+  render();
+  api.on('turn',render);
+
+  var ai=document.getElementById('ai'),drag=null;
+  ai.addEventListener('pointerdown',function(e){
+    drag={x:e.clientX,y:e.clientY,l:ai.offsetLeft,t:ai.offsetTop};
+    ai.classList.add('drag');
+    try{ai.setPointerCapture(e.pointerId);}catch(_){}
+  });
+  ai.addEventListener('pointermove',function(e){
+    if(!drag)return;
+    ai.style.left=(drag.l+e.clientX-drag.x)+'px';
+    ai.style.top=(drag.t+e.clientY-drag.y)+'px';
+    ai.style.right='auto';ai.style.bottom='auto';
+  });
+  function endDrag(){drag=null;ai.classList.remove('drag');}
+  ai.addEventListener('pointerup',endDrag);
+  ai.addEventListener('pointercancel',endDrag);
+});
+</script>

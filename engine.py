@@ -603,7 +603,8 @@ class Gateway:
 
     def chat(self, system: str = "", user: str = "", temperature: float = 0.7, max_tokens: int = 1200,
              tools: Optional[List[Dict[str, Any]]] = None,
-             messages: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+             messages: Optional[List[Dict[str, Any]]] = None,
+             thinking: Optional[str] = None) -> Dict[str, Any]:
         if not self.base_url:
             raise GatewayError("未配置模型网关")
         model = self.model or "default"
@@ -623,7 +624,20 @@ class Gateway:
         }
         if tools:
             body["tools"] = tools
-        payload = self._post(path, body)
+        if thinking == "disabled":
+            # reasoning models (deepseek-flash etc.) may spend the whole budget on hidden thinking.
+            body["thinking"] = {"type": "disabled"}
+            first_sys = next((m for m in messages if m.get("role") == "system"), None)
+            if first_sys is not None:
+                first_sys["content"] = "直接给出最终答案，不要长篇思考。\n" + str(first_sys.get("content") or "")
+        try:
+            payload = self._post(path, body)
+        except GatewayError as exc:
+            if "thinking" not in body or "HTTP 4" not in str(exc):
+                raise
+            # upstream rejects the thinking switch -> retry without it (prompt hint still helps)
+            body.pop("thinking", None)
+            payload = self._post(path, body)
         choices = payload.get("choices") or []
         if not choices:
             raise GatewayError("模型网关没有返回 choices")
@@ -1060,6 +1074,8 @@ BUILTIN_COMPONENTS = [
      "propsSchema": {"title": "string", "subtitle": "string"}},
     {"id": "inline.scene", "name": "正文场景图", "kind": "inline", "group": "正文",
      "propsSchema": {"assetId": "string"}},
+    {"id": "phone.mini", "name": "小手机 · 废土小手机（miniphone-final-package）", "kind": "phone_app", "group": "小手机",
+     "propsSchema": {"title": "string"}},
 ]
 
 MAX_CHAPTER_HISTORY = 8
@@ -1674,6 +1690,7 @@ class Engine:
                 "chats": chats, "contacts": contacted, "openings": openings, "components": comps,
                 "messages": save.get("messages") or [], "memory": save.get("memory") or "",
                 "memoryStruct": save.get("memoryStruct") or {},
+                "flags": [k for k, v in (state.get("flags") or {}).items() if v],
                 "turns": [{k: t.get(k) for k in ("id", "index", "at", "userText", "text", "brief", "assets", "styleIssues", "validation")} for t in (save.get("turns") or [])][-6:],
                 "chapterAxis": [{"n": c.get("n"), "name": c.get("name"), "unlocked": as_number(c.get("n"), 0) <= as_number(state.get("chapter"), 0),
                                  "unlockCharacters": [cid for cid in (c.get("unlockCharacters") or []) if cid in ((state.get("unlocked") or {}).get("characters") or [])]} for c in story.get("chapters") or []],
@@ -1698,20 +1715,31 @@ class Engine:
                 self.tasks[task_id].update({"status": "done", "result": result, "simulated": True, "finishedAt": now_iso()})
             else:
                 sys_p = (
-                    "你是组件 Agent。按需求生成一个自包含 HTML 片段（<style> + 标签 + <script>），只输出 HTML 代码本身，不要任何解释文字，不要 markdown 代码围栏。"
-                    "必须包含一个 <script> 块：window.acquireTwApi(function(api){ function render(){ var s = api.getState(); /* 用 s 更新 DOM */ } render(); api.on('turn', render); })。"
-                    "api.getState() 返回 {chapter, chapterName, scene, vars:[{key,label,value,text}], characters:[{name,role}], album}；api.on('turn', fn) 每轮回调；api.emit('event', payload) 发事件。"
-                    "不要访问 parent、top、localStorage、fetch 或外链；只读取 api.getState() 并渲染。")
-                resp = gw.chat(sys_p, "场景类型：%s\n需求：%s" % (scenario, prompt), temperature=0.4, max_tokens=4096)
-                code = extract_html_code(resp.get("content") or "")
-                if not code.strip():
-                    # reasoning models sometimes answer with an empty content; retry once with a stricter instruction
-                    resp = gw.chat(sys_p + " 必须直接输出完整 HTML 代码，禁止只思考不输出。", "场景类型：%s\n需求：%s\n只输出 HTML。" % (scenario, prompt), temperature=0.3, max_tokens=4096)
-                    code = extract_html_code(resp.get("content") or "")
-                if code.strip() and "<script" not in code.lower():
-                    # no script: it cannot read state; ask once more for the script block only
+                    "你是 HTML 组件工程师。直接产出可运行代码。\n"
+                    "格式：只输出一个 HTML 片段（<style>…</style> + 根元素 + <script>…</script>），第一行就是 <style>，禁止解释和 markdown。\n"
+                    "约束：\n"
+                    "- 根元素 width:100%;container-type:inline-size；--u:calc(100cqw/1008)；所有尺寸 calc(N*var(--u))（1008 宽设计稿）。\n"
+                    "- <script> 必须有：window.acquireTwApi(function(api){ function render(){ var s=api.getState(); /* 更新 DOM */ } render(); api.on('turn', render); })。\n"
+                    "- api.getState() 返回 {chapter, chapterName, scene, vars:[{key,label,value,text}], characters:[{name,role}], album:[{title,url,caption}], moments:[{author,text,time}], forum:[{title,body,author}], chats:{id:[{from,text}]}, contacts:[{id,name,role}], flags:[string]}。\n"
+                    "- 图片只用 /phone/ 下给定文件；图标出错用 emoji 兜底。\n"
+                    "- 不访问 parent/top/localStorage/fetch；不用 alert。\n"
+                    "- 代码 250 行以内。不要在大脑里设计完整架构，想好结构就立刻写代码。")
+                def _ask(prompt_text, label):
                     try:
-                        fix = gw.chat(sys_p, "下面这段组件 HTML 缺少读取故事状态的 <script>。请补上 <script>window.acquireTwApi(...) 并在 render() 里用 api.getState() 更新页面文字，然后输出完整 HTML，不要解释：\n" + code, temperature=0.2, max_tokens=4096)
+                        r = gw.chat(sys_p, prompt_text, temperature=0.2, max_tokens=8192, thinking="disabled")
+                        c = extract_html_code(r.get("content") or "")
+                        if c.strip():
+                            return c
+                    except GatewayError:
+                        pass
+                    r = gw.chat(sys_p, prompt_text, temperature=0.2, max_tokens=8192, thinking="enabled")
+                    return extract_html_code(r.get("content") or "")
+                code = _ask("场景类型：%s\n需求（完整保留）：%s\n\n请立刻输出 HTML 代码。" % (scenario, prompt), "full")
+                if not code.strip():
+                    code = _ask("场景类型：%s\n做一个精简版 ≤200 行，只要：格子背景 /phone/background-plaid.png、顶栏时间与小狗踢球图、4 列 7 个图标（/phone/icons/ 下 wechat forum photos camera phone music dispatch.png，标签 微信 论坛 相片 照相机 电话 音乐 派单）、右下 AI 图 /phone/ai-float-pixel-girl-soft.png、点击随机弹 /phone/christmas/tree.png 等角标、点图标显示一个用 api.getState() 填数据的面板。直接输出代码。" % scenario, "slim")
+                if code.strip() and "<script" not in code.lower():
+                    try:
+                        fix = gw.chat(sys_p, "这段组件缺少读取状态的 <script>。补上 <script>window.acquireTwApi(function(api){...}) 用 api.getState() 更新文字，输出完整 HTML：\n" + code[:5000], temperature=0.2, max_tokens=8192, thinking="enabled")
                         fixed = extract_html_code(fix.get("content") or "")
                         if fixed and "<script" in fixed.lower():
                             code = fixed
@@ -1914,6 +1942,7 @@ def build_sample_story() -> Dict[str, Any]:
             "contacts": ["boss", "companion", "trader"],
         },
         "components": [
+            {"id": "comp-mini", "componentId": "phone.mini", "name": "小手机 · 废土小手机", "kind": "phone_app", "props": {"title": "小手机"}, "gate": None},
             {"id": "comp-opening", "componentId": "opening.flashcards", "name": "开场白 · 人物闪卡", "kind": "opening",
              "props": {"title": "废墟信号 · 第241期", "subtitle": "点一张牌，翻开你的同行者"}, "gate": {"var": "chapter", "op": ">=", "value": 1}},
             {"id": "comp-moments", "componentId": "phone.moments", "name": "小手机 · 朋友圈", "kind": "phone_app", "props": {"title": "朋友圈"}, "gate": None},
