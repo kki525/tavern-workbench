@@ -54,6 +54,7 @@ async function boot() {
     await loadStory(state.storyId);
     bindChrome();
     switchTab('studio');
+    if (typeof setInterval === 'function') setInterval(async () => { if (state.tab === 'chat' && !state.busy) { try { await refreshSave(); if (state.tab === 'chat') { const ta = $('#chatInput'); const typing = ta && (document.activeElement === ta || ta.value); if (typing) { const bar = $('#proBar'); if (bar) bar.innerHTML = proBarHtml(); bindProBar($('#view-chat')); } else renderChat(); } } catch (e) {} } }, 15000);
     setSaved('已连接 · v' + h.version);
   } catch (e) { toast('加载失败：' + e.message); setSaved('离线', false); }
 }
@@ -545,6 +546,7 @@ function renderChat() {
 
   view.innerHTML =
     '<div class="chat-col"><div class="col-head"><strong>试聊</strong><span class="chip accent">第 ' + esc(state.save.state.chapter) + ' 章 ' + esc(chapterOf(state.save.state.chapter)?.name || '') + '</span><span class="grow"></span><button class="btn sm ghost" id="resetSave">新存档</button></div>' +
+    '<div class="probar" id="proBar">' + proBarHtml() + '</div>' +
     '<div class="gwbar"><span class="state ' + (state.gateway.baseUrl && state.gateway.model ? '' : 'sim') + '">' + (state.gateway.baseUrl && state.gateway.model ? '网关模式' : '本地模拟（未配网关）') + '</span>' +
     '<input id="gwBase" placeholder="Base URL e.g. http://127.0.0.1:8791/v1" value="' + esc(state.gateway.baseUrl) + '"><input id="gwModel" placeholder="model" value="' + esc(state.gateway.model) + '" style="max-width:130px"><input class="key" type="password" id="gwKey" placeholder="api key（可空）" value="' + esc(state.gateway.apiKey) + '"><button class="btn sm" id="gwSave">保存</button></div>' +
     '<div class="scroll" id="chatScroll"><div class="turn-meta">第 1 章开场已解锁：' + esc(((state.view && state.view.characters) || []).map(c => c.name).join('、')) + '。发一句话推进剧情；状态由规则引擎校验落库。</div>' +
@@ -560,6 +562,7 @@ function renderChat() {
     '<div class="logtabs">' + [['scheduler', '调度单'], ['retrieval', '检索'], ['triggers', '资产触发'], ['validation', '校验'], ['budget', '成本/记忆'], ['assemble', '原文']].map(t => '<button data-log="' + t[0] + '" class="' + (state.logTab === t[0] ? 'on' : '') + '">' + t[1] + '</button>').join('') + '</div><div class="logbox">' + logHtml + '</div></div>';
 
   const sc = $('#chatScroll'); if (sc) sc.scrollTop = sc.scrollHeight;
+  bindProBar(view);
   $('#gwSave').onclick = () => { state.gateway = {baseUrl: $('#gwBase').value.trim(), model: $('#gwModel').value.trim(), apiKey: $('#gwKey').value.trim()}; saveJSON('gateway', state.gateway); renderChat(); toast('网关已保存到本机'); };
   $('#resetSave').onclick = async () => {
     if (!confirm('新建一个存档？当前进度会保留在旧存档中。')) return;
@@ -613,6 +616,43 @@ async function runRegenerate(turnId) {
     const d = await api(base + '/regenerate', 'POST', {turnId, payload: {gateway: state.gateway}});
     await refreshSave(); state.busy = false; setSaved('已保存 ' + new Date().toLocaleTimeString().slice(0, 5)); renderChat(); toast('已回滚并重新生成');
   } catch (e) { state.busy = false; setSaved('失败', false); toast('重 roll 失败：' + e.message); renderChat(); }
+}
+
+/* ---------------- proactive bar（§15 主动消息：后端调度；页面开着时每 15s 轮询） ---------------- */
+function proChars() { return ((state.view && state.view.characters) || []).map(c => c); }
+function proBarHtml() {
+  const v = state.view || {}; const chars = proChars();
+  const jobs = (v.proactiveJobs || []).map(j => '<span class="pj" title="到期由后端 worker 生成并落库">⏰ ' + esc((chars.find(c => c.id === j.characterId) || {}).name || j.characterId || '任意角色') + ' @ ' + esc((j.fireAtIso || '').slice(11, 16)) + '</span>').join('');
+  const log = (v.proactive || []).slice(-3).reverse().map(x => '<span class="pl ' + (x.simulated ? 'sim' : '') + '">✓ ' + esc((chars.find(c => c.id === x.characterId) || {}).name || x.characterId) + ' ' + esc((x.at || '').slice(11, 16)) + (x.simulated ? ' 模拟' : '') + '</span>').join('');
+  const unread = Number(v.unreadProactive || 0);
+  return '<span class="ptitle">主动消息' + (unread ? ' <b class="reddot">' + unread + '</b>' : '') + '</span>' +
+    '<select id="proChar">' + (chars.map(c => '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>').join('') || '<option value="">（无已解锁人物）</option>') + '</select>' +
+    '<input id="proMin" type="number" min="1" max="1440" value="60" title="多少分钟后"><span class="small">分后</span>' +
+    '<input id="proBrief" type="text" placeholder="消息方向（可空，如：半夜发条广播残句）" value="">' +
+    '<button class="btn sm" id="proSched">预约</button>' +
+    '<button class="btn sm" id="proNow">立即发（模拟触发）</button>' +
+    '<span class="pjlist">' + jobs + log + '</span>';
+}
+function bindProBar(view) {
+  const sched = $('#proSched', view), now = $('#proNow', view);
+  if (sched) sched.onclick = async () => {
+    const cid = $('#proChar', view).value; if (!cid) return toast('先解锁一个人物');
+    const mins = Number($('#proMin', view).value) || 60; const brief = $('#proBrief', view).value.trim();
+    try {
+      const d = await api('/stories/' + state.storyId + '/saves/' + state.saveId + '/proactive/schedule', 'POST', {afterMinutes: mins, characterId: cid, channel: 'phone', brief, dedupeKey: cid + '-' + mins + '-' + Date.now()});
+      await refreshSave(); renderChat(); toast('已预约：' + (d.job.fireAtIso || '').slice(5, 16) + '（到点后端自动发）');
+    } catch (e) { toast('预约失败：' + e.message); }
+  };
+  if (now) now.onclick = async () => {
+    const cid = $('#proChar', view).value; if (!cid) return toast('先解锁一个人物');
+    const brief = $('#proBrief', view).value.trim();
+    setSaved('主动消息生成中…', true); now.disabled = true;
+    try {
+      const d = await api('/stories/' + state.storyId + '/saves/' + state.saveId + '/proactive/fire', 'POST', {characterId: cid, brief, force: true, gateway: state.gateway});
+      await refreshSave(); setSaved('已保存 ' + new Date().toLocaleTimeString().slice(0, 5)); renderChat();
+      toast(d.skipped ? ('未发送：' + d.skipped) : ('已落库（' + (d.simulated ? '本地模拟' : '真实模型') + '）'));
+    } catch (e) { setSaved('失败', false); toast('发送失败：' + e.message); }
+  };
 }
 
 /* ================================================================== PLAYER VIEW */

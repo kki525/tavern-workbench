@@ -280,3 +280,13 @@ input[type=file]{color:var(--fw-muted)}
 #miniPhoneHost{border-radius:34px;overflow:hidden;border:9px solid #1d1f20;box-shadow:0 14px 34px rgba(0,0,0,.55),0 0 24px rgba(167,149,216,.18);background:#f6e8ec;width:100%}
 #miniPhoneHost .twp-host{border-radius:0}
 @media(max-width:900px){.mini-wrap{grid-template-columns:1fr}.mini-left{max-width:330px}}
+
+/* ---------- §15 主动消息 bar ---------- */
+.probar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:7px 10px;border-bottom:1px solid var(--fw-line);background:var(--fw-panel-dim);font-size:11px}
+.probar .ptitle{font-weight:600;color:var(--fw-accent-bright);white-space:nowrap}
+.probar select,.probar input{border:1px solid var(--fw-line);background:rgba(10,10,22,.55);color:var(--fw-ink);border-radius:7px;padding:4px 6px;font-size:11px}
+.probar input[type=number]{width:56px}.probar input[type=text]{flex:1;min-width:120px}
+.probar .reddot{display:inline-block;min-width:16px;padding:0 4px;border-radius:999px;background:#e0607a;color:#fff;text-align:center;font-size:10px}
+.probar .pjlist{display:flex;gap:4px;flex-wrap:wrap}
+.probar .pj,.probar .pl{font-size:10.5px;padding:2px 6px;border-radius:999px;background:rgba(167,149,216,.16);color:var(--fw-ink);white-space:nowrap}
+.probar .pl{background:rgba(127,199,164,.16);color:#9bd9bd}.probar .pl.sim{background:rgba(201,154,107,.18);color:var(--fw-ember)}
