@@ -1025,13 +1025,14 @@ def assemble_messages(story: Dict[str, Any], state: Dict[str, Any], save: Dict[s
     for c in story.get("characters") or []:
         if c.get("id") not in unlocked_ids and c.get("id") != (state.get("persona") or {}).get("id"):
             continue
-        char_blocks.append("- %s（%s）：%s；性格 %s；说话 %s" % (c.get("name"), c.get("role") or "", c.get("bio") or "", c.get("personality") or "", c.get("speech") or ""))
+        char_blocks.append("- %s [id:%s]（%s）：%s；性格 %s；说话 %s" % (c.get("name"), c.get("id"), c.get("role") or "", c.get("bio") or "", c.get("personality") or "", c.get("speech") or ""))
     var_lines = "；".join("%s=%s(%s %s~%s 初始%s)" % (d.get("key"), d.get("label"), d.get("type", "number"), d.get("min", ""), d.get("max", ""), d.get("initial", "")) for d in story.get("varDefs") or []) or "无"
     rules = ("你是故事生成 Agent。只写正文，不写解释，不写变量块或 JSON。\n"
              "只能使用已解锁人物与本轮设定中的事实；不要提及、猜测或剧透未解锁的人物和真相。\n"
              "需要改变状态（推进章节、解锁人物或设定、修改数值、标记事件）时，必须调用 propose_state_change 工具；不要在正文里写出变量格式。\n"
              "可用状态路径（只能用这些）：chapter（+1 才能进下一章）；vars.<key>，合法 key：%s；flags.<任意中文或英文事件名>；unlocked.characters / unlocked.lore 只能填已定义的人物/设定 id；relationships.<人物id>.affection|trust。\n"
-             "## 已解锁人物\n" % var_lines + (NL.join(char_blocks) or "（仅玩家）") + "\n## 本轮调度 brief\n" + (brief or "推进当前章节的自然下一拍。"))
+             "%s"
+             "## 已解锁人物\n" % (var_lines, ("如果本轮剧情自然留下“稍后再联系/等一会儿再发消息/过会儿告诉你”的悬念，可调用 schedule_followup 工具预约该角色稍后的主动消息（characterId 只能用下方已解锁人物 id；afterMinutes 1–30；brief 一句话）。没有这种时机就不要调用，不要强行预约。\n" if (story.get("proactive") or {}).get("aiSchedule", True) else "")) + (NL.join(char_blocks) or "（仅玩家）") + "\n## 本轮调度 brief\n" + (brief or "推进当前章节的自然下一拍。"))
     extra = str(cfg.get("extraWriterRules") or "").strip()
     if extra:
         rules += "\n" + extra
@@ -1046,7 +1047,7 @@ def assemble_messages(story: Dict[str, Any], state: Dict[str, Any], save: Dict[s
         tail += "文风强化：" + style + "\n"
     if bans:
         tail += "禁用词：" + "、".join(bans) + "（一个都不要出现）\n"
-    tail += "格式：只输出正文；状态变更只走 propose_state_change 工具调用；不要写 MVU 变量块/JSON 代码块；不要提及未解锁人物。"
+    tail += "格式：只输出正文；状态变更只走 propose_state_change 工具调用；剧情留下“稍后再联系”时可调用 schedule_followup 工具预约稍后主动消息（无此时机不调）；不要写 MVU 变量块/JSON 代码块；不要提及未解锁人物。"
     messages.append({"role": "system", "content": tail})
 
     audit = {
@@ -1463,14 +1464,25 @@ class Engine:
                 asm_backup = asm
                 text, raw_changes, asm = "", [], asm  # asm stays for audit/debug even if gateway fails below
                 sampling = cfg.get("sampling") or {}
+                writer_tokens = int(payload.get("maxTokens", max(int(sampling.get("max_tokens") or 1400), 4096)))
                 try:
                     resp = gw_for_step.chat(
                         temperature=float(payload.get("temperature", sampling.get("temperature", 0.8))),
-                        # reasoning models spend part of max_tokens on hidden reasoning; floor keeps the prose from being cut off
-                        max_tokens=int(payload.get("maxTokens", max(int(sampling.get("max_tokens") or 1400), 2048))),
+                        # reasoning models (deepseek-flash) spend part of max_tokens on hidden reasoning;
+                        # floor 4096 keeps the prose from being cut off on long assembled prompts
+                        max_tokens=writer_tokens,
                         tools=[STATE_CHANGE_TOOL, SCHEDULE_FOLLOWUP_TOOL],
                         messages=asm["messages"],
                     )
+                    if not (resp.get("content") or "").strip() and not (resp.get("toolCalls") or []) and str(resp.get("finishReason") or "") == "length":
+                        # reasoning consumed the whole budget → retry once with doubled budget and an "answer now" nudge
+                        model_calls += 1
+                        resp = gw_for_step.chat(
+                            temperature=float(payload.get("temperature", sampling.get("temperature", 0.8))),
+                            max_tokens=min(8192, writer_tokens * 2),
+                            tools=[STATE_CHANGE_TOOL, SCHEDULE_FOLLOWUP_TOOL],
+                            messages=asm["messages"] + [{"role": "user", "content": "（系统提示：本轮思考额度已用尽，请直接输出正文；需要时再调用工具，不要再想。）"}],
+                        )
                 except GatewayError as exc:
                     # Graceful degradation (§13): never block the player; fall back to local simulator, record the failure.
                     save["pending"] = None
@@ -1507,6 +1519,8 @@ class Engine:
                     if not text:
                         text = "（模型本轮未输出正文，仅提交了状态变更或空回复；可在「调度单」日志查看工具调用）"
                     gen_meta = {"simulated": False, "toolCalls": len(resp.get("toolCalls") or []),
+                                "toolNames": [((c.get("function") or {}).get("name")) for c in (resp.get("toolCalls") or [])],
+                                "finishReason": resp.get("finishReason"),
                                 "usage": resp.get("usage"), "model": gw_for_step.model, "route": chosen_route,
                                 "systemPrompt": asm["messages"][-1]["content"] if asm and asm.get("messages") else "",
                                 "messages": [{"role": m.get("role"), "content": str(m.get("content") or "")[:4000]} for m in asm["messages"]] if asm else []}
