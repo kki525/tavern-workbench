@@ -8,12 +8,12 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="mark">◈</span><div><h1>Tavern Workbench</h1><small>Agent 调度 · 门控设定 · 图包触发 · 组件沙箱</small></div></div>
+  <div class="brand"><span class="mark fw-glyph" data-fw-icon="brand">◈</span><div><h1>Tavern Workbench</h1><small>Agent 调度 · 门控设定 · 图包触发 · 组件沙箱</small></div></div>
   <nav class="tabs" id="mainTabs">
-    <button data-tab="studio">创作台</button>
-    <button data-tab="chat">试聊</button>
-    <button data-tab="player">玩家视图</button>
-    <button data-tab="import">导入迁移</button>
+    <button data-tab="studio"><b class="fw-glyph" data-fw-icon="studio">台</b><span>创作台</span></button>
+    <button data-tab="chat"><b class="fw-glyph" data-fw-icon="chat">聊</b><span>试聊</span></button>
+    <button data-tab="player"><b class="fw-glyph" data-fw-icon="player">视</b><span>玩家视图</span></button>
+    <button data-tab="import"><b class="fw-glyph" data-fw-icon="import">入</b><span>导入迁移</span></button>
   </nav>
   <div class="topright">
     <select id="storySelect" aria-label="选择故事"></select>
@@ -28,6 +28,7 @@
   <section id="view-import" class="view"></section>
 </main>
 <div id="toast" class="toast"></div>
-<script src="app.js?v=2.0.0"></script>
+<script src="framework.js?v=1.0.0"></script>
+<script src="app.js?v=2.1.0"></script>
 </body>
 </html>

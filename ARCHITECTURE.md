@@ -82,3 +82,12 @@ python3 server.py --port 18765
 - 沙箱没有脚本来实现截图自检（组件 Agent 依赖模型直接产出 HTML，失败回退模板）。
 - PNG 角色卡内嵌元数据不在后端解析：请先在酒馆或图片元数据工具里导出 JSON 再粘贴到「导入迁移」。
 - 组件市场、分成、多人 Persona 计费等属于产品决策项（§13 开放问题），未实现。
+
+
+## 界面框架（framework/）
+
+- **默认 = 酒馆皮肤「废土·打捞星海」**：夜靛底 `#0e0e1a`、半透夜幕面板、淡紫星辉 `#a795d8`、亮星 `#cbb9ec`、废土余烬 `#c99a6b`；字体 思源宋体（正文）/ 马善政体（标题）。
+- `framework/default.json`：框架定义（palette / fonts / radius / icons 槽位映射）；`framework/icons/`：4 套主题图标（打捞星 / 齿轮 / 月亮 / 信标，svg + png）。
+- **可自定义**：创作台 → 「界面框架」页。配色逐项取色/填值 → 全部通过 CSS 变量 `--fw-*` 即时生效；字体、圆角可改；13 个图标槽位可下拉换现有图标或『换…』上传 PNG/SVG（≤600KB，SVG 拒 script）；「保存并应用」持久化到 `framework/feitu-wasteland.json`；「恢复默认」还原。
+- API：`GET /api/framework`（当前框架 + 图标清单）· `PUT /api/framework`（校验颜色/圆角后保存）· `POST /api/framework/reset` · `POST /api/framework/icon`（上传）· `GET /api/framework/icon/<file>`。
+- 高手扩展：导出框架 JSON 改 `id/name` 后放到 `framework/<id>.json`，即新增一套主题。

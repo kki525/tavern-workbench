@@ -51,3 +51,6 @@ npm-debug.log*
 
 # Local gateway secrets
 .env.local
+
+# Private local gateway secret
+.env.local

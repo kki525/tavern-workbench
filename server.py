@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -48,7 +49,7 @@ CINDY_MEDIA_MODELS = [
 ]
 
 ENGINE = eng.Engine(str(DATA_DIR))
-
+RAW = object()  # sentinel: handler already wrote the response body itself
 
 def _model_sources() -> Dict[str, Any]:
     models = [{"id": i, "name": n, "kind": "chat", "mode": "chat"} for i, n in CINDY_CHAT_MODELS]
@@ -122,6 +123,150 @@ def parse_body(handler: "Handler") -> Dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("请求体必须是 JSON 对象")
     return data
+
+
+# ---------------------------------------------------------------- UI framework (theme + icons)
+FRAMEWORK_DIR = ROOT / "framework"
+THEMES_FILE = FRAMEWORK_DIR / "themes.json"
+ICONS_DIR = FRAMEWORK_DIR / "icons"
+_DEFAULT_FW = None
+
+
+def _default_framework() -> Dict[str, Any]:
+    global _DEFAULT_FW
+    if _DEFAULT_FW is None:
+        try:
+            _DEFAULT_FW = json.loads((FRAMEWORK_DIR / "default.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            _DEFAULT_FW = {"id": "default", "name": "默认", "palette": {}, "fonts": {}, "radius": {}, "icons": {}, "customized": False}
+    return _DEFAULT_FW
+
+
+def _sanitize_icon(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fff]", "", str(name or ""))[:40]
+
+
+def _framework_icons_files() -> List[Dict[str, str]]:
+    out = []
+    seen = set()
+    if ICONS_DIR.exists():
+        # prefer svg when both .svg and .png exist for the same icon name
+        for p in sorted(ICONS_DIR.iterdir(), key=lambda x: (0 if x.suffix.lower() == ".svg" else 1, x.name)):
+            if p.suffix.lower() in (".svg", ".png", ".webp") and p.is_file() and p.stem not in seen:
+                seen.add(p.stem)
+                out.append({"name": p.stem, "file": p.name, "type": p.suffix.lower().lstrip(".")})
+    return out
+
+
+@route("GET", r"/api/framework")
+def framework_get(h, m, body):
+    try:
+        themes = json.loads(THEMES_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        themes = {"active": "feitu-wasteland", "presets": []}
+    active = themes.get("active") or "feitu-wasteland"
+    fw_path = FRAMEWORK_DIR / (active + ".json")
+    fw = None
+    if fw_path.exists():
+        try:
+            fw = json.loads(fw_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            fw = None
+    if fw is None:
+        fw = dict(_default_framework())
+    return {"ok": True, "framework": fw, "themes": themes, "icons": _framework_icons_files(),
+            "defaults": _default_framework()}
+
+
+@route("PUT", r"/api/framework")
+def framework_put(h, m, body):
+    """Persist a customized framework: palette values are validated as CSS colour literals,
+    fonts/radius/icons are plain strings; custom_icon (svg markup or data-url) is stored to icons/custom.*"""
+    active = str(body.get("id") or "feitu-wasteland")
+    active = re.sub(r"[^A-Za-z0-9_\-]", "", active) or "feitu-wasteland"
+    fw = dict(_default_framework())
+    fw.update({k: v for k, v in (body.get("framework") or {}).items() if k in ("palette", "fonts", "radius", "icons", "name", "id", "version", "customized")})
+    fw["id"] = active
+    fw["customized"] = True
+    colors = {}
+    for k, v in (fw.get("palette") or {}).items():
+        v = str(v).strip()
+        if re.match(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$", v) or re.match(r"^rgba?\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*(,\s*[\d.]+\s*)?\)$", v):
+            colors[k] = v
+    fw["palette"] = colors
+    radius = {}
+    for k, v in (fw.get("radius") or {}).items():
+        try:
+            radius[k] = max(0, min(40, int(v)))
+        except (TypeError, ValueError):
+            pass
+    fw["radius"] = radius
+    icons = {str(k): _sanitize_icon(v) for k, v in (fw.get("icons") or {}).items() if _sanitize_icon(v)}
+    fw["icons"] = icons
+    (FRAMEWORK_DIR / (active + ".json")).write_text(json.dumps(fw, ensure_ascii=False, indent=1), encoding="utf-8")
+    themes = {"active": active, "presets": [{"id": active, "name": fw.get("name") or active, "note": "已自定义"}]}
+    if active != "feitu-wasteland":
+        themes["presets"].insert(0, {"id": "feitu-wasteland", "name": "废土·打捞星海", "note": "夜间废土 · 淡紫星光 · 废土余烬（默认最新版）"})
+    THEMES_FILE.write_text(json.dumps(themes, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {"ok": True, "framework": fw}
+
+
+@route("POST", r"/api/framework/reset")
+def framework_reset(h, m, body):
+    active = str(body.get("id") or "feitu-wasteland")
+    active = re.sub(r"[^A-Za-z0-9_\-]", "", active) or "feitu-wasteland"
+    if active != "feitu-wasteland":
+        try:
+            (FRAMEWORK_DIR / (active + ".json")).unlink()
+        except OSError:
+            pass
+    THEMES_FILE.write_text(json.dumps({"active": "feitu-wasteland", "presets": [{"id": "feitu-wasteland", "name": "废土·打捞星海", "note": "夜间废土 · 淡紫星光 · 废土余烬（默认最新版）"}]}, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {"ok": True, "framework": _default_framework()}
+
+
+@route("POST", r"/api/framework/icon")
+def framework_icon_upload(h, m, body):
+    """Upload a custom icon: {slot, name, svg | dataUrl}. Keeps a sandbox-safe copy in framework/icons/."""
+    slot = re.sub(r"[^a-zA-Z0-9_\-]", "", str(body.get("slot") or "brand"))
+    name = _sanitize_icon(body.get("name") or "custom-" + slot)
+    svg = str(body.get("svg") or "").strip()
+    data_url = str(body.get("dataUrl") or "").strip()
+    ICONS_DIR.mkdir(parents=True, exist_ok=True)
+    if svg:
+        if not svg.lstrip().startswith("<svg") or "<script" in svg.lower() or "onload" in svg.lower() or "javascript:" in svg.lower():
+            return {"ok": False, "error": "只接受纯 SVG（不允许 script/事件属性）"}, 400
+        (ICONS_DIR / (name + ".svg")).write_text(svg[:20000], encoding="utf-8")
+        return {"ok": True, "name": name, "file": name + ".svg", "type": "svg"}
+    mime = re.match(r"^data:image/(png|jpeg|jpg|webp|svg\+xml);base64,", data_url)
+    if not data_url or not mime or len(data_url) > 900000:
+        return {"ok": False, "error": "只接受 ≤ 600KB 的 png/jpeg/webp/svg data URL"}, 400
+    import base64 as _b64
+    ext = {"png": "png", "jpeg": "png", "jpg": "png", "webp": "webp", "svg+xml": "svg"}[mime.group(1)]
+    raw = _b64.b64decode(data_url.split(",", 1)[1])
+    if ext == "svg" and (b"<script" in raw.lower() or b"javascript:" in raw.lower()):
+        return {"ok": False, "error": "SVG 不允许 script"}, 400
+    (ICONS_DIR / (name + "." + ext)).write_bytes(raw[:700000])
+    return {"ok": True, "name": name, "file": name + "." + ext, "type": ext}
+
+
+@route("GET", r"/api/framework/icon/([^/]+)")
+def framework_icon_get(h, m, body):
+    name = re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fff.]", "", urllib.parse.unquote(m.group(1)))
+    p = (ICONS_DIR / name).resolve()
+    if not str(p).startswith(str(ICONS_DIR.resolve())) or not p.exists() or not p.is_file():
+        return {"ok": False, "error": "icon not found"}, 404
+    ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+    if p.suffix.lower() == ".svg":
+        ctype = "image/svg+xml"
+    data = p.read_bytes()
+    h.send_response(200)
+    h.send_header("Content-Type", ctype)
+    h.send_header("Content-Length", str(len(data)))
+    h.send_header("Cache-Control", "no-store")
+    h.end_headers()
+    h.wfile.write(data)
+    return RAW
+
 
 
 # ----------------------------- stories -----------------------------
@@ -315,6 +460,8 @@ class Handler(SimpleHTTPRequestHandler):
                 continue
             try:
                 result = fn(self, match, body)
+                if result is RAW:
+                    return None
                 return self._json(result if isinstance(result, dict) else {"ok": True, "result": result})
             except eng.EngineError as exc:
                 status = 502 if "模型网关" in str(exc) or "无法连接" in str(exc) else 400

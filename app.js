@@ -38,6 +38,7 @@ function debounce(fn, ms) { let t; return function () { clearTimeout(t); const a
 /* ------------------------------------------------------------------ story load/save */
 async function boot() {
   try {
+    if (typeof fwBoot === 'function') await fwBoot();
     const [h, reg, ms] = await Promise.all([api('/health'), api('/components'), api('/model-sources')]);
     state.registry = reg.registry || [];
     state.sources = (ms.sources || []).filter(s => s.id === 'cindy');
@@ -110,13 +111,14 @@ function bindChrome() {
 function switchTab(tab) {
   state.tab = tab;
   $$('#mainTabs [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-  $$('.view').forEach(v => { v.classList.remove('on'); v.classList.remove('flex'); v.classList.remove('flexcol'); });
-  const view = $('#view-' + tab); view.classList.add('on'); if (tab === 'chat' || tab === 'studio') view.classList.add('flexcol');
+  $$('.view').forEach(v => { v.classList.remove('on'); v.classList.remove('flex'); v.classList.remove('flexcol'); v.classList.remove('hub'); });
+  const view = $('#view-' + tab); view.classList.add('on'); if (tab === 'studio') view.classList.add('flexcol'); if (tab === 'chat' || tab === 'player') view.classList.add('hub');
   renderAll();
 }
 
 function renderAll() {
   if (!state.story) return;
+  if (typeof fwApplyIcons === 'function') setTimeout(() => fwApplyIcons(document), 0);
   if (state.tab === 'studio') renderStudio();
   else if (state.tab === 'chat') renderChat();
   else if (state.tab === 'player') renderPlayer();
@@ -126,19 +128,20 @@ function renderAll() {
 /* ================================================================== STUDIO */
 const STUDIO_TABS = [
   ['axis', '轴', '章节轴'], ['lore', '书', '设定库'], ['assets', '图', '资产触发'], ['state', '变', '故事状态'],
-  ['comp', 'UI', '前端组件'], ['config', '⚙', '故事配置'], ['agent', '✦', '架构 Agent'],
+  ['comp', 'UI', '前端组件'], ['config', '⚙', '故事配置'], ['agent', '✦', '架构 Agent'], ['fw', '框', '界面框架'],
 ];
 function renderStudio() {
   const view = $('#view-studio');
   if (view.dataset.tab !== state.studioTab) {
     view.dataset.tab = state.studioTab;
-    view.innerHTML = '<div class="studio"><nav>' + STUDIO_TABS.map(t => '<button data-stab="' + t[0] + '" class="' + (t[0] === state.studioTab ? 'on' : '') + '"><b>' + t[1] + '</b>' + t[2] + '</button>').join('') + '</nav><main id="studioMain"></main></div>';
+    view.innerHTML = '<div class="studio"><nav>' + STUDIO_TABS.map(t => '<button data-stab="' + t[0] + '" class="' + (t[0] === state.studioTab ? 'on' : '') + '"><b class="fw-glyph" data-fw-icon="' + t[0] + '">' + t[1] + '</b>' + t[2] + '</button>').join('') + '</nav><main id="studioMain"></main></div>';
     $$('nav [data-stab]', view).forEach(b => b.onclick = () => { state.studioTab = b.dataset.stab; view.dataset.tab = ''; renderStudio(); });
   }
   const main = $('#studioMain', view); if (!main) return;
   const scroll = main.scrollTop;
-  ({axis: renderAxis, lore: renderLore, assets: renderAssets, state: renderStatePanel, comp: renderComponents, config: renderConfig, agent: renderArchitect}[state.studioTab] || renderAxis)(main);
+  if (state.studioTab === 'fw' && typeof renderFramework === 'function') { renderFramework(main); } else ({axis: renderAxis, lore: renderLore, assets: renderAssets, state: renderStatePanel, comp: renderComponents, config: renderConfig, agent: renderArchitect}[state.studioTab] || renderAxis)(main);
   main.scrollTop = scroll;
+  if (typeof fwApplyIcons === 'function') fwApplyIcons(main);
 }
 
 /* ---------- 章节轴 ---------- */

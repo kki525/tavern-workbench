@@ -1,0 +1,41 @@
+{
+  "id": "feitu-wasteland",
+  "name": "废土·打捞星海",
+  "version": "1.0",
+  "source": "酒馆皮肤「废土·打捞星海」（夜间废土 + 淡紫星光 + 废土余烬）",
+  "palette": {
+    "bg": "#0e0e1a",
+    "panel": "rgba(22, 24, 44, 0.72)",
+    "panelDim": "rgba(18, 19, 36, 0.46)",
+    "line": "rgba(150, 158, 208, 0.18)",
+    "accent": "#a795d8",
+    "accentBright": "#cbb9ec",
+    "accentSoft": "rgba(167, 149, 216, 0.16)",
+    "ink": "#e7e3f3",
+    "muted": "#9a94b4",
+    "star": "#e9dcfa",
+    "ember": "#c99a6b"
+  },
+  "fonts": {
+    "body": "\"Noto Serif SC\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", serif",
+    "display": "\"Ma Shan Zheng\", \"Long Cang\", \"Noto Serif SC\", cursive",
+    "mono": "\"SF Mono\", Menlo, monospace"
+  },
+  "radius": {"card": 18, "small": 12},
+  "icons": {
+    "brand": "打捞星",
+    "studio": "齿轮",
+    "chat": "信标",
+    "player": "月亮",
+    "import": "打捞星",
+    "axis": "齿轮",
+    "lore": "信标",
+    "assets": "月亮",
+    "state": "齿轮",
+    "comp": "打捞星",
+    "config": "齿轮",
+    "agent": "打捞星",
+    "status": "信标"
+  },
+  "customized": false
+}

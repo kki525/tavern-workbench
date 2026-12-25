@@ -1,0 +1,10 @@
+{
+  "active": "feitu-wasteland",
+  "presets": [
+    {
+      "id": "feitu-wasteland",
+      "name": "废土·打捞星海",
+      "note": "夜间废土 · 淡紫星光 · 废土余烬（默认最新版）"
+    }
+  ]
+}
