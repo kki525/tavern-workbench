@@ -32,28 +32,38 @@ except Exception:  # noqa: BLE001
     except Exception:  # noqa: BLE001
         SSL_CTX = ssl._create_unverified_context()
 
-ENV_PATH = Path(os.environ.get("TW_GATEWAY_ENV", str(Path.home() / "pet-insurance-agent" / ".env"))).expanduser()
+ENV_PATHS = [
+    Path(os.environ.get("TW_GATEWAY_ENV", str(Path(__file__).resolve().parent / ".env.local"))).expanduser(),
+    Path.home() / "pet-insurance-agent" / ".env",
+]
 
 
 def load_env() -> dict:
-    cfg = {}
-    try:
-        for line in ENV_PATH.read_text(encoding="utf-8").splitlines():
+    """优先读工作台自己的 .env.local（chmod 600，git 忽略），没有的键再回落到 ~/pet-insurance-agent/.env。"""
+    cfg: dict = {}
+    for path in reversed(ENV_PATHS):
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
             k, v = line.split("=", 1)
             cfg[k.strip()] = v.strip().strip('"').strip("'")
-    except OSError:
-        pass
     return cfg
 
 
 ENV = load_env()
-BASE = (os.environ.get("TW_GATEWAY_UPSTREAM") or ENV.get("PET_AGENT_BASE_URL") or "https://api.deepseek.com/v1").rstrip("/")
-KEY = os.environ.get("TW_GATEWAY_KEY") or ENV.get("PET_AGENT_API_KEY") or ""
-DEFAULT_MODEL = os.environ.get("TW_GATEWAY_MODEL") or ENV.get("PET_AGENT_MODEL") or "deepseek-flash"
-MODELS = list(dict.fromkeys([DEFAULT_MODEL, "deepseek-chat", "deepseek-reasoner"]))
+_UPSTREAM = (ENV.get("TW_GATEWAY_UPSTREAM") or ENV.get("PET_AGENT_BASE_URL") or "https://api.deepseek.com/v1").rstrip("/")
+# 用户常给 https://host 而不带 /v1；OpenAI 兼容路径需要 /v1
+if not _UPSTREAM.endswith("/v1") and "/v1/" not in _UPSTREAM and not _UPSTREAM.endswith("/chat/completions"):
+    _UPSTREAM = _UPSTREAM + "/v1"
+BASE = _UPSTREAM
+KEY = ENV.get("TW_GATEWAY_KEY") or ENV.get("PET_AGENT_API_KEY") or ""
+DEFAULT_MODEL = ENV.get("TW_GATEWAY_MODEL") or ENV.get("PET_AGENT_MODEL") or "deepseek-flash"
+MODELS = list(dict.fromkeys([DEFAULT_MODEL, "deepseek-v4-flash", "deepseek-v4-pro", "glm-5.3", "glm-5.4"]))
 
 
 class Handler(BaseHTTPRequestHandler):

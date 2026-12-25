@@ -386,19 +386,31 @@ def validate_changes(story: Dict[str, Any], state: Dict[str, Any],
                     rejected.append({"change": ch, "reason": "未定义的变量 " + key})
                     continue
                 cur = (state.get("vars") or {}).get(key, defs[key].get("initial"))
-                if op == "inc":
-                    nxt = as_number(cur, 0) + as_number(value, 0)
+                if op in ("inc", "add", "decrease", "subtract"):
+                    # models sometimes answer with "add"/"decrease"; treat as relative delta
+                    nxt = as_number(cur, 0) + (as_number(value, 0) if op in ("inc", "add") else -as_number(value, 0))
                 else:
                     nxt = value
                 ch["value"] = apply_clamp(story, key, nxt)
                 accepted.append(ch)
             elif path.startswith("relationships."):
                 parts = path.split(".")
-                if len(parts) != 3 or parts[1] not in char_ids or parts[2] not in ("affection", "trust"):
-                    rejected.append({"change": ch, "reason": "关系路径无效"})
+                # models sometimes write the display name (守线人) instead of the id (boss); still only accept unlocked people
+                bid = None
+                if len(parts) == 3:
+                    bid = parts[1] if parts[1] in char_ids else next((c.get("id") for c in (story.get("characters") or []) if c.get("name") == parts[1]), None)
+                if not bid or parts[2] not in ("affection", "trust"):
+                    rejected.append({"change": ch, "reason": "关系路径无效（需用人物 id，如 relationships.boss.trust）"})
                     continue
-                cur = as_number(((state.get("relationships") or {}).get(parts[1]) or {}).get(parts[2]), 0)
-                nxt = cur + as_number(value, 0) if op == "inc" else as_number(value, 0)
+                if bid not in ((state.get("unlocked") or {}).get("characters") or []):
+                    rejected.append({"change": ch, "reason": "人物尚未解锁，不能更新关系"})
+                    continue
+                cur = as_number(((state.get("relationships") or {}).get(bid) or {}).get(parts[2]), 0)
+                if op in ("inc", "add", "decrease", "subtract"):
+                    nxt = cur + (as_number(value, 0) if op in ("inc", "add") else -as_number(value, 0))
+                else:
+                    nxt = as_number(value, 0)
+                ch["path"] = "relationships.%s.%s" % (bid, parts[2])
                 ch["value"] = clamp(nxt, -100, 100)
                 accepted.append(ch)
             else:
@@ -1073,6 +1085,18 @@ class Engine:
             self.stories["sample_ruins"] = build_sample_story()
             self.saves["sample_ruins"] = {}
             self._save_stories()
+        # schema evolution: make sure new pipeline/budget fields exist on stories saved by earlier builds
+        for _st in self.stories.values():
+            _pipe = _st.setdefault("pipeline", {})
+            for _k, _v in (("memoryAsync", True), ("ragEnabled", True), ("modelJudge", False),
+                           ("styleModelDefault", False), ("semanticAssetDefault", False), ("chapterAdvance", "manual+agent")):
+                _pipe.setdefault(_k, _v)
+            _cfg = _st.setdefault("config", {})
+            _cfg.setdefault("contextTokens", 8000)
+            _b = _cfg.setdefault("budget", {})
+            for _k, _v in DEFAULT_BUDGET.items():
+                _b.setdefault(_k, _v)
+            _st.setdefault("agentModels", {})
 
     # ---------------- persistence ----------------
     def _load(self) -> None:
@@ -1082,6 +1106,14 @@ class Engine:
                     setattr(self, attr, json.loads(path.read_text(encoding="utf-8")))
             except (OSError, ValueError):
                 pass
+        # 自愈：旧版 _save_save 曾把单故事存档写成顶层 {saveId: save}，迁移回 {storyId: {saveId: save}}
+        if isinstance(self.saves, dict) and self.saves and not any(isinstance(v, dict) and "state" not in v and "storyId" not in v for v in self.saves.values()):
+            fixed: Dict[str, Dict[str, Any]] = {}
+            for sid, sv in self.saves.items():
+                if isinstance(sv, dict) and sv.get("storyId"):
+                    fixed.setdefault(sv["storyId"], {})[sid] = sv
+            if fixed:
+                self.saves = fixed
 
     def _save_stories(self) -> None:
         tmp = self.stories_file.with_suffix(".tmp")
@@ -1089,8 +1121,10 @@ class Engine:
         os.replace(str(tmp), str(self.stories_file))
 
     def _save_save(self, story_id: str) -> None:
+        # Persist the whole per-story map: saves.json = {storyId: {saveId: save}}. Writing only
+        # saves[story_id] here would drop every other story's saves on the next save.
         tmp = self.saves_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.saves.get(story_id, {}), ensure_ascii=False), encoding="utf-8")
+        tmp.write_text(json.dumps(self.saves, ensure_ascii=False), encoding="utf-8")
         os.replace(str(tmp), str(self.saves_file))
 
     def _save_tasks(self) -> None:
@@ -1187,7 +1221,8 @@ class Engine:
                 for s in (self.saves.get(story_id) or {}).values()]
 
     def gateway_for(self, payload: Dict[str, Any]) -> Gateway:
-        gw = (payload or {}).get("gateway") or {}
+        payload = payload or {}
+        gw = payload.get("gateway") if isinstance(payload.get("gateway"), dict) else payload
         return Gateway(str(gw.get("baseUrl") or ""), str(gw.get("apiKey") or ""), str(gw.get("model") or ""))
 
     # ---------------- turn pipeline ----------------
@@ -1273,7 +1308,8 @@ class Engine:
                 try:
                     resp = gw_for_step.chat(
                         temperature=float(payload.get("temperature", sampling.get("temperature", 0.8))),
-                        max_tokens=int(payload.get("maxTokens", sampling.get("max_tokens", 1400))),
+                        # reasoning models spend part of max_tokens on hidden reasoning; floor keeps the prose from being cut off
+                        max_tokens=int(payload.get("maxTokens", max(int(sampling.get("max_tokens") or 1400), 2048))),
                         tools=[STATE_CHANGE_TOOL],
                         messages=asm["messages"],
                     )
@@ -1302,7 +1338,7 @@ class Engine:
                             pass
                     if not raw_changes:
                         raw_changes = parse_changes_from_text(raw_text)
-                    text = strip_json_block(raw_text).strip() or "（模型没有返回正文）"
+                    text = strip_json_block(raw_text).strip() or "（模型本轮未输出正文，仅提交了状态变更或空回复；可在「调度单」日志查看工具调用）"
                     gen_meta = {"simulated": False, "toolCalls": len(resp.get("toolCalls") or []),
                                 "usage": resp.get("usage"), "model": gw_for_step.model, "route": chosen_route,
                                 "systemPrompt": asm["messages"][-1]["content"] if asm and asm.get("messages") else "",
@@ -1661,14 +1697,32 @@ class Engine:
                 result = generate_component_dry_run(scenario, prompt)
                 self.tasks[task_id].update({"status": "done", "result": result, "simulated": True, "finishedAt": now_iso()})
             else:
-                resp = gw.chat(
-                    "你是组件 Agent。按需求生成一个自包含 HTML 片段（<style> + 标签 + <script>），只输出 HTML。"
-                    "沙箱通过 window.acquireTwApi(cb) 获得 API：api.getState() / api.on('turn', fn) / api.emit('event', payload)。"
-                    "不要访问 parent、top、localStorage、fetch 或外链；只读取 api.getState() 并渲染。",
-                    "场景类型：%s\n需求：%s" % (scenario, prompt), temperature=0.4, max_tokens=1800)
-                code = resp.get("content") or ""
-                code = re.sub(r"^```(?:html)?\s*|\s*```$", "", code.strip())
-                self.tasks[task_id].update({"status": "done", "result": {"scenario": scenario, "html": code}, "simulated": False, "finishedAt": now_iso()})
+                sys_p = (
+                    "你是组件 Agent。按需求生成一个自包含 HTML 片段（<style> + 标签 + <script>），只输出 HTML 代码本身，不要任何解释文字，不要 markdown 代码围栏。"
+                    "必须包含一个 <script> 块：window.acquireTwApi(function(api){ function render(){ var s = api.getState(); /* 用 s 更新 DOM */ } render(); api.on('turn', render); })。"
+                    "api.getState() 返回 {chapter, chapterName, scene, vars:[{key,label,value,text}], characters:[{name,role}], album}；api.on('turn', fn) 每轮回调；api.emit('event', payload) 发事件。"
+                    "不要访问 parent、top、localStorage、fetch 或外链；只读取 api.getState() 并渲染。")
+                resp = gw.chat(sys_p, "场景类型：%s\n需求：%s" % (scenario, prompt), temperature=0.4, max_tokens=4096)
+                code = extract_html_code(resp.get("content") or "")
+                if not code.strip():
+                    # reasoning models sometimes answer with an empty content; retry once with a stricter instruction
+                    resp = gw.chat(sys_p + " 必须直接输出完整 HTML 代码，禁止只思考不输出。", "场景类型：%s\n需求：%s\n只输出 HTML。" % (scenario, prompt), temperature=0.3, max_tokens=4096)
+                    code = extract_html_code(resp.get("content") or "")
+                if code.strip() and "<script" not in code.lower():
+                    # no script: it cannot read state; ask once more for the script block only
+                    try:
+                        fix = gw.chat(sys_p, "下面这段组件 HTML 缺少读取故事状态的 <script>。请补上 <script>window.acquireTwApi(...) 并在 render() 里用 api.getState() 更新页面文字，然后输出完整 HTML，不要解释：\n" + code, temperature=0.2, max_tokens=4096)
+                        fixed = extract_html_code(fix.get("content") or "")
+                        if fixed and "<script" in fixed.lower():
+                            code = fixed
+                    except GatewayError:
+                        pass
+                if not code.strip():
+                    result = generate_component_dry_run(scenario, prompt)
+                    result["note"] = "模型返回空内容，已回退到预制模板"
+                    self.tasks[task_id].update({"status": "done", "result": result, "simulated": True, "finishedAt": now_iso()})
+                else:
+                    self.tasks[task_id].update({"status": "done", "result": {"scenario": scenario, "html": code}, "simulated": False, "finishedAt": now_iso()})
         except Exception as exc:  # noqa: BLE001
             self.tasks[task_id].update({"status": "failed", "error": str(exc), "finishedAt": now_iso()})
         self._save_tasks()
@@ -1871,7 +1925,7 @@ def build_sample_story() -> Dict[str, Any]:
         ],
         "config": {
             "stylePrompt": "冷感、具体、克制；少形容词，多动作和物件。",
-            "sampling": {"temperature": 0.85, "max_tokens": 1400},
+            "sampling": {"temperature": 0.85, "max_tokens": 2048},
             "historyTurns": 8, "retrieval": {"budgetChars": 2400}, "memory": {"every": 4},
             "contextTokens": 8000, "budget": dict(DEFAULT_BUDGET),
             "advanceKeywords": ["下一章", "推进章节"],
@@ -1905,6 +1959,24 @@ COMPONENT_TEMPLATES = {
         "note": "沙箱 iframe，通过 acquireTwApi 白名单读取状态。",
     },
 }
+
+
+def extract_html_code(raw: str) -> str:
+    """Pull the HTML fragment out of a model reply (```html fences, or leading prose before the first tag)."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    blocks = re.findall(r"```(?:html|HTML)?\s*\n([\s\S]*?)```", text)
+    if blocks:
+        # pick the largest block that looks like markup
+        best = max(blocks, key=len)
+        if re.search(r"<[a-zA-Z]", best):
+            return best.strip()
+    text = re.sub(r"^```(?:html|HTML)?\s*|\s*```$", "", text).strip()
+    m = re.search(r"<[a-zA-Z!]", text)
+    if m and m.start() > 0:
+        text = text[m.start():]
+    return text.strip()
 
 
 def generate_component_dry_run(scenario: str, prompt: str) -> Dict[str, Any]:
