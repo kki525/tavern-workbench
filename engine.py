@@ -383,8 +383,13 @@ def validate_changes(story: Dict[str, Any], state: Dict[str, Any],
             elif path.startswith("vars."):
                 key = path.split(".", 1)[1]
                 if key not in defs:
-                    rejected.append({"change": ch, "reason": "未定义的变量 " + key})
-                    continue
+                    # models sometimes use the display label (暴露值) instead of the key (exposure)
+                    alt = next((k for k, d in defs.items() if d.get("label") == key), None)
+                    if alt is None:
+                        rejected.append({"change": ch, "reason": "未定义的变量 " + key})
+                        continue
+                    key = alt
+                ch["path"] = "vars." + key
                 cur = (state.get("vars") or {}).get(key, defs[key].get("initial"))
                 if op in ("inc", "add", "decrease", "subtract"):
                     # models sometimes answer with "add"/"decrease"; treat as relative delta
@@ -598,6 +603,8 @@ class Gateway:
             raise GatewayError("模型网关返回 HTTP %s：%s" % (exc.code, detail))
         except urllib.error.URLError as exc:
             raise GatewayError("无法连接模型网关：%s" % getattr(exc, "reason", exc))
+        except (ConnectionError, TimeoutError, OSError) as exc:
+            raise GatewayError("模型网关调用失败：%s" % exc)
         except Exception as exc:  # noqa: BLE001
             raise GatewayError("模型网关调用失败：%s" % exc)
 
@@ -630,14 +637,24 @@ class Gateway:
             first_sys = next((m for m in messages if m.get("role") == "system"), None)
             if first_sys is not None:
                 first_sys["content"] = "直接给出最终答案，不要长篇思考。\n" + str(first_sys.get("content") or "")
-        try:
-            payload = self._post(path, body)
-        except GatewayError as exc:
-            if "thinking" not in body or "HTTP 4" not in str(exc):
-                raise
-            # upstream rejects the thinking switch -> retry without it (prompt hint still helps)
-            body.pop("thinking", None)
-            payload = self._post(path, body)
+        last_exc: Optional[GatewayError] = None
+        for attempt in range(3):
+            try:
+                payload = self._post(path, body)
+                break
+            except GatewayError as exc:
+                last_exc = exc
+                msg = str(exc)
+                if "thinking" in body and "HTTP 4" in msg:
+                    # upstream rejects the thinking switch -> retry without it (prompt hint still helps)
+                    body.pop("thinking", None)
+                    continue
+                transient = ("unreachable" in msg or "无法连接" in msg or "调用失败" in msg or "HTTP 5" in msg)
+                if not transient or attempt == 2:
+                    raise
+                time.sleep(1.2 * (attempt + 1))
+        else:
+            raise last_exc or GatewayError("模型网关调用失败")
         choices = payload.get("choices") or []
         if not choices:
             raise GatewayError("模型网关没有返回 choices")
@@ -957,10 +974,12 @@ def assemble_messages(story: Dict[str, Any], state: Dict[str, Any], save: Dict[s
         if c.get("id") not in unlocked_ids and c.get("id") != (state.get("persona") or {}).get("id"):
             continue
         char_blocks.append("- %s（%s）：%s；性格 %s；说话 %s" % (c.get("name"), c.get("role") or "", c.get("bio") or "", c.get("personality") or "", c.get("speech") or ""))
+    var_lines = "；".join("%s=%s(%s %s~%s 初始%s)" % (d.get("key"), d.get("label"), d.get("type", "number"), d.get("min", ""), d.get("max", ""), d.get("initial", "")) for d in story.get("varDefs") or []) or "无"
     rules = ("你是故事生成 Agent。只写正文，不写解释，不写变量块或 JSON。\n"
              "只能使用已解锁人物与本轮设定中的事实；不要提及、猜测或剧透未解锁的人物和真相。\n"
              "需要改变状态（推进章节、解锁人物或设定、修改数值、标记事件）时，必须调用 propose_state_change 工具；不要在正文里写出变量格式。\n"
-             "## 已解锁人物\n" + (NL.join(char_blocks) or "（仅玩家）") + "\n## 本轮调度 brief\n" + (brief or "推进当前章节的自然下一拍。"))
+             "可用状态路径（只能用这些）：chapter（+1 才能进下一章）；vars.<key>，合法 key：%s；flags.<任意中文或英文事件名>；unlocked.characters / unlocked.lore 只能填已定义的人物/设定 id；relationships.<人物id>.affection|trust。\n"
+             "## 已解锁人物\n" % var_lines + (NL.join(char_blocks) or "（仅玩家）") + "\n## 本轮调度 brief\n" + (brief or "推进当前章节的自然下一拍。"))
     extra = str(cfg.get("extraWriterRules") or "").strip()
     if extra:
         rules += "\n" + extra
@@ -1221,9 +1240,29 @@ class Engine:
                 "firedAssets": {}, "cursors": {"openings": {}, "phone": {}},
                 "pending": None, "budget": {"gatewayCalls": 0},
             }
+            if isinstance(payload.get("restore"), dict):
+                # 从导出 / 备份的存档 JSON 恢复（保留原存档 id 与内容）
+                rest = payload["restore"]
+                if rest.get("id") and rest.get("state"):
+                    state_live = self._normalize_save_state(st)
+                    saved = copy.deepcopy(rest)
+                    saved.setdefault("id", sid)
+                    saved.setdefault("storyId", story_id)
+                    saved.setdefault("turns", [])
+                    saved.setdefault("messages", [])
+                    saved.setdefault("changeLog", [])
+                    saved.setdefault("firedAssets", {})
+                    saved.setdefault("memoryStruct", {"globalSummary": "", "chapterSummaries": [], "openPromises": [], "keyChoices": []})
+                    saved.setdefault("budget", {"gatewayCalls": 0})
+                    saved["state"] = dict(state_live, **{k: v for k, v in rest["state"].items() if k in ("chapter", "scene", "vars", "flags")})
+                    save = saved
             self.saves.setdefault(story_id, {})[sid] = save
-            self._save_save(story_id)
+            self._save_save(story_id)  # writes the whole {storyId: {saveId: save}} map
             return save
+
+    def _normalize_save_state(self, story: Dict[str, Any]) -> Dict[str, Any]:
+        st = initial_state(story)
+        return {k: st.get(k) for k in ("unlocked", "relationships", "persona")}
 
     def get_save(self, story_id: str, save_id: str) -> Dict[str, Any]:
         save = (self.saves.get(story_id) or {}).get(save_id)
