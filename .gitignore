@@ -54,3 +54,10 @@ npm-debug.log*
 
 # Private local gateway secret
 .env.local
+
+
+# Track the bundled 小手机 widget assets (phone package) despite the image ignore above
+!phone/
+!phone/**
+!framework/icons/
+!framework/icons/**
