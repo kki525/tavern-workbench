@@ -10,6 +10,7 @@ Run:
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 import json
 import mimetypes
@@ -29,6 +30,7 @@ import engine as eng  # noqa: E402
 
 DATA_DIR = Path(os.environ.get("WORKBENCH_DATA", str(ROOT / "data"))).expanduser().resolve()
 CCSWITCH_DB = Path(os.environ.get("CCSWITCH_DB", str(Path.home() / ".cc-switch" / "cc-switch.db"))).expanduser()
+ANNOT_DIR = Path(os.environ.get("WORKBENCH_ANNOT_DIR", str(Path.home() / "Documents" / "TavernWorkbench标注"))).expanduser()
 MAX_BODY_BYTES = 8 * 1024 * 1024
 
 # Static Cindy catalog snapshot (model IDs only; credentials stay with the Host).
@@ -267,6 +269,54 @@ def framework_icon_get(h, m, body):
     h.wfile.write(data)
     return RAW
 
+
+
+# ----------------------------- screen annotations -----------------------------
+@route("POST", r"/api/annotations/save")
+def annotation_save(h, m, body):
+    """Save a hand-drawn screen annotation: PNG (image data URL) + JSON strokes → ~/Documents/TavernWorkbench标注/."""
+    from datetime import datetime
+    img = str(body.get("image") or "")
+    mm = re.match(r"^data:image/png;base64,(.+)$", img, re.S)
+    if not mm:
+        return {"ok": False, "error": "image 必须是 data:image/png;base64"}, 400
+    raw = base64.b64decode(mm.group(1))
+    if len(raw) > 25 * 1024 * 1024:
+        return {"ok": False, "error": "截图超过 25MB"}, 413
+    meta = body.get("meta") if isinstance(body.get("meta"), dict) else {}
+    ANNOT_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    base = "标注-" + stamp
+    n = 1
+    while (ANNOT_DIR / (base + ".png")).exists():
+        n += 1
+        base = "标注-" + stamp + "-" + str(n)
+    png = ANNOT_DIR / (base + ".png")
+    js = ANNOT_DIR / (base + ".json")
+    png.write_bytes(raw)
+    meta["pngPath"] = str(png)
+    js.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {"ok": True, "path": str(png), "jsonPath": str(js), "relative": base + ".png", "bytes": len(raw), "strokes": len(meta.get("strokes") or [])}
+
+
+@route("GET", r"/api/annotations/file/([^/]+)")
+def annotation_file(h, m, body):
+    name = re.sub(r"[^A-Za-z0-9_.\-\u4e00-\u9fff]", "", urllib.parse.unquote(m.group(1)))
+    p = (ANNOT_DIR / name).resolve()
+    if not str(p).startswith(str(ANNOT_DIR.resolve())) or not p.exists():
+        return {"ok": False, "error": "not found"}, 404
+    data = p.read_bytes(); ctype = "image/png" if p.suffix.lower() == ".png" else "application/octet-stream"
+    h.send_response(200); h.send_header("Content-Type", ctype); h.send_header("Content-Length", str(len(data))); h.end_headers(); h.wfile.write(data)
+    return RAW
+
+
+@route("GET", r"/api/annotations")
+def annotation_list(h, m, body):
+    out = []
+    if ANNOT_DIR.exists():
+        for f in sorted(ANNOT_DIR.glob("*.png"), reverse=True)[:30]:
+            out.append({"file": f.name, "path": str(f), "size": f.stat().st_size, "mtime": int(f.stat().st_mtime)})
+    return {"ok": True, "dir": str(ANNOT_DIR), "items": out}
 
 
 # ----------------------------- stories -----------------------------
