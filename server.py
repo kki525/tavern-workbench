@@ -319,6 +319,32 @@ def annotation_list(h, m, body):
     return {"ok": True, "dir": str(ANNOT_DIR), "items": out}
 
 
+# ----------------------------- proactive messages (§15) -----------------------------
+@route("POST", r"/api/stories/([^/]+)/saves/([^/]+)/proactive/schedule")
+def proactive_schedule(h, m, body):
+    return dict(ENGINE.schedule_proactive(m.group(1), m.group(2), body), ok=True)
+
+
+@route("POST", r"/api/stories/([^/]+)/saves/([^/]+)/proactive/fire")
+def proactive_fire(h, m, body):
+    return dict(ENGINE.fire_proactive(m.group(1), m.group(2), str(body.get("jobId") or "") or None, body), ok=True)
+
+
+@route("POST", r"/api/stories/([^/]+)/saves/([^/]+)/proactive/cancel")
+def proactive_cancel(h, m, body):
+    return dict(ENGINE.cancel_proactive(m.group(1), m.group(2), str(body.get("jobId") or "")), ok=True)
+
+
+@route("POST", r"/api/stories/([^/]+)/saves/([^/]+)/proactive/ack")
+def proactive_ack(h, m, body):
+    return dict(ENGINE.ack_proactive(m.group(1), m.group(2)), ok=True)
+
+
+@route("POST", r"/api/proactive/tick")
+def proactive_tick(h, m, body):
+    return dict(ENGINE.proactive_tick(), ok=True)
+
+
 # ----------------------------- stories -----------------------------
 
 @route("GET", r"/api/health")
@@ -548,6 +574,19 @@ def main() -> None:
     args = parser.parse_args()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print("Tavern Workbench (Agent 调度版): http://%s:%d/index.html" % (args.host, args.port))
+
+    # §15 后端调度 worker：每分钟扫描到期主动消息（关掉页面也照发）
+    import threading as _th, time as _time
+    def _proactive_worker():
+        while True:
+            try:
+                d = ENGINE.proactive_tick()
+                if d.get("fired"):
+                    print("[proactive] fired:", ", ".join(d["fired"]), flush=True)
+            except Exception as exc:  # noqa: BLE001
+                sys.stderr.write("[proactive] tick error: %s\n" % exc)
+            _time.sleep(30)
+    _th.Thread(target=_proactive_worker, daemon=True, name="proactive-worker").start()
     print("数据目录: %s" % DATA_DIR)
     try:
         server.serve_forever()

@@ -1100,6 +1100,16 @@ BUILTIN_COMPONENTS = [
 MAX_CHAPTER_HISTORY = 8
 
 
+
+def _in_dnd(hm: str, start: str, end: str) -> bool:
+    """HH:MM in [start, end)；支持跨夜（如 23:00–08:00）。"""
+    try:
+        h, m = map(int, hm.split(":")); a = int(start.split(":")[0]) * 60 + int(start.split(":")[1]); b = int(end.split(":")[0]) * 60 + int(end.split(":")[1])
+        n = h * 60 + m
+        return (a <= n or n < b) if a > b else (a <= n < b)
+    except Exception:  # noqa: BLE001
+        return False
+
 class EngineError(Exception):
     pass
 
@@ -1278,6 +1288,7 @@ class Engine:
                 "memory": "",
                 "firedAssets": {}, "cursors": {"openings": {}, "phone": {}},
                 "pending": None, "budget": {"gatewayCalls": 0},
+                "proactiveJobs": [], "proactiveLog": [],
             }
             if isinstance(payload.get("restore"), dict):
                 # 从导出 / 备份的存档 JSON 恢复（保留原存档 id 与内容）
@@ -1743,6 +1754,10 @@ class Engine:
             for cid, msgs in (phone_cfg.get("chats") or {}).items():
                 if cid in unlocked_chars:
                     chats[cid] = msgs
+            for cid, msgs in (save.get("proactiveTexts") or {}).items():
+                if cid in unlocked_chars:
+                    chats.setdefault(cid, [])
+                    chats[cid] = list(chats[cid]) + [m for m in msgs if isinstance(m, dict)]
             contacted = []
             for c in chars:
                 if c["id"] in (phone_cfg.get("contacts") or []) or c["id"] in chats:
@@ -1766,6 +1781,9 @@ class Engine:
                 "chapterName": chapter_name(story, state.get("chapter")), "scene": state.get("scene"),
                 "vars": vars_view, "characters": chars, "album": album, "moments": moments, "forum": forum,
                 "chats": chats, "contacts": contacted, "openings": openings, "components": comps,
+                "proactive": save.get("proactiveLog") or [], "proactiveJobs": [j for j in (save.get("proactiveJobs") or []) if j.get("status") == "pending"],
+                "unreadProactive": int(save.get("unreadProactive") or 0),
+                "proactiveChats": save.get("proactiveTexts") or {},
                 "messages": save.get("messages") or [], "memory": save.get("memory") or "",
                 "memoryStruct": save.get("memoryStruct") or {},
                 "flags": [k for k, v in (state.get("flags") or {}).items() if v],
@@ -1832,6 +1850,146 @@ class Engine:
         except Exception as exc:  # noqa: BLE001
             self.tasks[task_id].update({"status": "failed", "error": str(exc), "finishedAt": now_iso()})
         self._save_tasks()
+
+
+    # ---------------- proactive jobs（§15 主动消息：后端调度 + 落库） ----------------
+    def schedule_proactive(self, story_id: str, save_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """预约一条主动消息：at=ISO 时间 或 afterMinutes=×分钟后；dedupeKey 幂等。"""
+        from datetime import datetime, timedelta
+        with self.lock:
+            story = self.get_story(story_id)
+            save = self.get_save(story_id, save_id)
+            cfg = story.get("proactive") or {}
+            body = payload or {}
+            key = str(body.get("dedupeKey") or "").strip()
+            jobs = save.setdefault("proactiveJobs", [])
+            if key and any(j.get("dedupeKey") == key and j.get("status") in ("pending", "fired") for j in jobs):
+                return {"ok": True, "deduped": True, "job": next(j for j in jobs if j.get("dedupeKey") == key)}
+            at = body.get("at")
+            if at:
+                try:
+                    fire = datetime.fromisoformat(str(at).replace("Z", "+00:00")).astimezone()
+                    fire_at = fire.astimezone().timestamp()
+                except ValueError:
+                    raise EngineError("at 需要 ISO 时间，如 2026-12-25T23:00:00+08:00")
+            else:
+                mins = as_number(body.get("afterMinutes"), 60)
+                fire_at = (datetime.now() + timedelta(minutes=max(0.05, mins))).timestamp()
+            char = str(body.get("characterId") or body.get("character") or "")
+            if char and char not in ((save.get("state") or {}).get("unlocked") or {}).get("characters", []) + [save.get("state", {}).get("persona", {}).get("id")]:
+                raise EngineError("未解锁人物不能主动发消息（零剧透）")
+            job = {"id": new_id("job"), "saveId": save_id, "characterId": char, "channel": str(body.get("channel") or cfg.get("channel") or "phone"),
+                   "brief": str(body.get("brief") or "")[:400], "dedupeKey": key, "fireAt": fire_at, "fireAtIso": datetime.fromtimestamp(fire_at).isoformat(timespec="seconds"),
+                   "status": "pending", "createdAt": now_iso()}
+            jobs.append(job)
+            save["updatedAt"] = now_iso()
+            self._save_save(story_id)
+            return {"ok": True, "job": job}
+
+    def cancel_proactive(self, story_id: str, save_id: str, job_id: str = "") -> Dict[str, Any]:
+        with self.lock:
+            save = self.get_save(story_id, save_id)
+            n = 0
+            for j in save.get("proactiveJobs") or []:
+                if j.get("status") == "pending" and (not job_id or j.get("id") == job_id):
+                    j["status"] = "cancelled"; n += 1
+            save["updatedAt"] = now_iso(); self._save_save(story_id)
+            return {"ok": True, "cancelled": n}
+
+    def fire_proactive(self, story_id: str, save_id: str, job_id: Optional[str] = None, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """到点（或手动模拟触发）：生成主动消息并落库到档案。幂等且过门控/限频/免打扰规则。"""
+        from datetime import datetime
+        payload = payload or {}
+        with self.lock:
+            story = self.get_story(story_id); save = self.get_save(story_id, save_id)
+            cfg = story.get("proactive") or {}
+            jobs = save.setdefault("proactiveJobs", [])
+            job = next((j for j in jobs if j.get("id") == job_id), None) if job_id else None
+            if job is None:
+                pending = [j for j in jobs if j.get("status") == "pending"]
+                job = pending[0] if pending else None
+            if job is not None and job.get("status") == "fired":
+                return {"ok": True, "skipped": "已发送过（幂等）", "job": job}
+            if not cfg.get("enabled", True):
+                return {"ok": True, "skipped": "主动消息未开启"}
+            state = save["state"]; unlocked = ((state.get("unlocked") or {}).get("characters") or [])
+            char_id = (job or {}).get("characterId") or (payload.get("characterId")) or (unlocked[0] if unlocked else "")
+            char = next((c for c in story.get("characters") or [] if c.get("id") == char_id), None)
+            if not char:
+                return {"ok": True, "skipped": "角色不存在或未解锁（零剧透）"}
+            # 规则：每日上限 + 连续未读暂停 + 免打扰时段
+            log = save.setdefault("proactiveLog", [])
+            now = time.time()
+            today = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+            per_day = int(cfg.get("dailyMax") or 3)
+            sent_today = sum(1 for x in log if str(x.get("at", ""))[:10] == today)
+            if sent_today >= per_day and not payload.get("force"):
+                return {"ok": True, "skipped": "今日主动消息已达上限 %d 条" % per_day, "job": job}
+            unread = int(save.get("unreadProactive") or 0)
+            if unread >= 3 and not payload.get("force"):
+                return {"ok": True, "skipped": "连续 3 条主动消息未读，已自动暂停（玩家回复后恢复）", "job": job}
+            hm = datetime.fromtimestamp(now).strftime("%H:%M")
+            dnd = cfg.get("dnd") or ["23:00", "08:00"]
+            if not payload.get("force") and len(dnd) == 2 and _in_dnd(hm, dnd[0], dnd[1]):
+                if job is not None:
+                    job["fireAt"] = now + 9 * 3600; job["fireAtIso"] = datetime.fromtimestamp(job["fireAt"]).isoformat(timespec="seconds")
+                    self._save_save(story_id)
+                return {"ok": True, "skipped": "免打扰时段 %s–%s，已顺延到 %s" % (dnd[0], dnd[1], job["fireAtIso"] if job else "稍后"), "job": job}
+            # 生成：省钱版 1 次模型调用；未配置网关或失败则用本地模板
+            gateway = self.gateway_for(payload)
+            brief = (job or {}).get("brief") or f"以{char.get('name')}的口吻，主动发一条让玩家想回复的消息；不要剧透未解锁内容；只输出消息正文（短，像手机消息）。"
+            chat_hist = []
+            for t in (save.get("turns") or [])[-4:]:
+                chat_hist.append("玩家：" + str(t.get("userText") or "")[:120])
+                chat_hist.append("旁白：" + str(t.get("text") or "")[:160])
+            system = ("你是「%s」(%s)。%s 说话方式：%s。文风：%s\n当前：第 %s 章 %s。已解锁人物：%s。\n只输出%s，不要解释，不要写旁白。" % (
+                char.get("name"), char.get("role") or "", char.get("bio") or "", char.get("speech") or "", (story.get("config") or {}).get("stylePrompt") or "",
+                state.get("chapter"), chapter_name(story, state.get("chapter")), "、".join((next((c.get("name") for c in story.get("characters") or [] if c.get("id") == u), u) for u in unlocked) or "—"),
+                "一条手机短消息" if (job or {}).get("channel", "phone") == "phone" else "一段主楼正文"))
+            text = ""; tools_used = 0; simulated = True; err = ""
+            if gateway.configured():
+                try:
+                    resp = gateway.chat(system, "本轮情由：" + brief + "\n最近对话：\n" + "\n".join(chat_hist), temperature=0.9, max_tokens=600)
+                    text = (resp.get("content") or "").strip()
+                    simulated = False
+                except GatewayError as exc:
+                    err = str(exc)[:200]
+            if not text:
+                text = "（%s 主动消息 · 本地模拟）%s" % (char.get("name"), brief[:60])
+            # 落库：手机聊天（按角色）或主楼消息
+            channel = (job or {}).get("channel", "phone")
+            save["proactiveLog"] = log
+            entry = {"id": new_id("pro"), "at": now_iso(), "characterId": char_id, "channel": channel, "text": text[:600],
+                     "jobId": (job or {}).get("id"), "simulated": simulated, "error": err or None, "brief": brief[:120]}
+            log.append(entry)
+            if channel == "main":
+                save["messages"].append({"role": "assistant", "kind": "text", "text": text, "proactive": True, "turnId": None, "at": entry["at"]})
+            save["unreadProactive"] = unread + (1 if channel == "phone" else 0)
+            save.setdefault("proactiveTexts", {}).setdefault(char_id, []).append({"from": char_id, "text": text[:600], "at": entry["at"], "proactive": True})
+            if job is not None:
+                job["status"] = "fired"; job["firedAt"] = entry["at"]
+            save["updatedAt"] = now_iso(); self._save_save(story_id)
+            return {"ok": True, "entry": entry, "job": job, "simulated": simulated}
+
+    def proactive_tick(self) -> Dict[str, Any]:
+        """常驻 worker 每分钟调用：触发所有到期 pending 任务。"""
+        now = time.time(); fired = []
+        with self.lock:
+            pairs = [(sid, svid) for sid, svs in self.saves.items() for svid, sv in (svs or {}).items()
+                     if any(j.get("status") == "pending" and as_number(j.get("fireAt"), 1e18) <= now for j in (sv.get("proactiveJobs") or []))]
+        for sid, svid in pairs:
+            try:
+                d = self.fire_proactive(sid, svid, None, {"_tick": True})
+                if d.get("entry"): fired.append(d["entry"]["id"])
+            except Exception as exc:  # noqa: BLE001
+                sys.stderr.write("[proactive] %s/%s failed: %s\n" % (sid, svid, exc))
+        return {"ok": True, "fired": fired, "checkedAt": now_iso()}
+
+    def ack_proactive(self, story_id: str, save_id: str) -> Dict[str, Any]:
+        with self.lock:
+            save = self.get_save(story_id, save_id)
+            save["unreadProactive"] = 0; save["updatedAt"] = now_iso(); self._save_save(story_id)
+            return {"ok": True}
 
     def task_status(self, task_id: str) -> Dict[str, Any]:
         task = self.tasks.get(task_id)
