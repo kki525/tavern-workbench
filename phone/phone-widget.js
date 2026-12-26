@@ -87,6 +87,9 @@
 .twp-cam-view{width:calc(420 * var(--u));height:calc(420 * var(--u));border-radius:calc(36 * var(--u));border:calc(4 * var(--u)) solid #f0d3dc;background:#fbeef2;display:flex;align-items:center;justify-content:center;font-size:calc(64 * var(--u));color:#c9a3b0}
 .twp-cam-shut{width:calc(120 * var(--u));height:calc(120 * var(--u));border-radius:50%;border:calc(8 * var(--u)) solid #f3c6d4;background:#fff;font-size:calc(26 * var(--u));color:#a0667a;cursor:pointer}
 .twp-vars{display:flex;flex-wrap:wrap;gap:calc(12 * var(--u))}
+.twp-plus{position:absolute;right:calc(30 * var(--u));bottom:calc(250 * var(--u));z-index:15;width:calc(88 * var(--u));height:calc(88 * var(--u));border-radius:50%;border:calc(3 * var(--u)) solid #f0d3dc;background:#fff;color:#c98aa0;font-size:calc(48 * var(--u));line-height:1;cursor:pointer;box-shadow:0 calc(4 * var(--u)) calc(16 * var(--u)) rgba(160,110,130,.25);display:flex;align-items:center;justify-content:center}
+.twp-games{position:absolute;left:0;right:0;bottom:0;top:0;z-index:20;display:none}
+.twp-games.show{display:block;background:rgba(20,12,20,.35)}
 `;
   function ensureStyle() { if (!document.getElementById(STYLE_ID)) { const s = document.createElement('style'); s.id = STYLE_ID; s.textContent = CSS; document.head.appendChild(s); } }
 
@@ -110,7 +113,7 @@
         });
       });
       if (!body) body = '<div class="twp-empty">还没有聊天记录</div>';
-      return {app, bodyHtml: body, compose: '<input type="text" placeholder="发消息给已解锁的联系人…" data-tw-chat-input><button data-tw-chat-send>发送</button>'};
+      return {app, bodyHtml: body};
     }
     if (app.id === 'forum') {
       const list = view.forum || [];
@@ -142,7 +145,7 @@
   function mount(host, opts) {
     ensureStyle();
     opts = opts || {};
-    const state = {view: opts.view || {}, onAi: opts.onAi || null, onEvent: opts.onEvent || null, xmasTimer: null, openApp: null};
+    const state = {view: opts.view || {}, onAi: opts.onAi || null, onEvent: opts.onEvent || null, onPlay: opts.onPlay || null, onSettle: opts.onSettle || null, xmasTimer: null, openApp: null};
     host.classList.add('twp-host');
     host.innerHTML = '';
     const root = document.createElement('div');
@@ -187,17 +190,16 @@
       state.openApp = app;
       const p = panelHtml(app, state.view);
       panel.style.display = 'flex';
-      panel.innerHTML = '<div class="twp-panel-head"><img src="' + BASE + app.icon + '" alt=""><b>' + esc(app.name) + '</b><button class="twp-close" data-tw-close aria-label="返回">×</button></div><div class="twp-panel-body" data-tw-body>' + p.bodyHtml + '</div>' + (p.compose ? '<div class="twp-compose" data-tw-compose>' + p.compose + '</div>' : '');
+      panel.innerHTML = '<div class="twp-panel-head"><img src="' + BASE + app.icon + '" alt=""><b>' + esc(app.name) + '</b><button class="twp-close" data-tw-close aria-label="返回">×</button></div><div class="twp-panel-body" data-tw-body>' + p.bodyHtml + '</div>' + (app.id === 'wechat' ? '<button class="twp-plus" id="twpPlus" type="button" aria-label="微信+号 · 小游戏">＋</button>' : '') + (p.compose ? '<div class="twp-compose" data-tw-compose>' + p.compose + '</div>' : '');
       panel.querySelector('[data-tw-close]').onclick = (e) => { e.stopPropagation(); closePanel(); };
       if (app.id === 'wechat') {
-        const inp = panel.querySelector('[data-tw-chat-input]'); const btn = panel.querySelector('[data-tw-chat-send]');
-        const send = () => { const t = (inp.value || '').trim(); if (!t) return; state.view.chats = state.view.chats || {}; const k = Object.keys(state.view.chats)[0] || 'player'; (state.view.chats[k] = state.view.chats[k] || []).push({from: 'player', text: t}); if (state.onEvent) state.onEvent({kind: 'chat-send', app: 'wechat', text: t}); openApp(app); };
-        btn.onclick = send; inp.onkeydown = (e) => { if (e.key === 'Enter') send(); };
+        const plus = panel.querySelector('#twpPlus');
+        if (plus) plus.onclick = (e) => { e.stopPropagation(); openGames(plus); };
       }
       if (app.id === 'camera') { const sh = panel.querySelector('[data-tw-shutter]'); if (sh) sh.onclick = () => { state.view.album = state.view.album || []; state.view.album.unshift({title: '新拍的照片', url: '', caption: ''}); if (state.onEvent) state.onEvent({kind: 'camera-shutter'}); openApp(app); }; }
     }
     panel.addEventListener('click', e => e.stopPropagation());
-    root.addEventListener('click', (e) => { if (state.openApp && !e.target.closest('.twp-app,.twp-panel,.twp-ai')) closePanel(); });
+    root.addEventListener('click', (e) => { if (e.target.closest('.twp-games,.twp-sheet')) return; if (state.openApp && !e.target.closest('.twp-app,.twp-panel,.twp-ai')) closePanel(); });
 
     // 圣诞角标：点 App 图标时随机弹出 1 个（角标贴图标右上角；AI 按钮上方弹出由 triggerXmas 的 second 参数控制）
     const xmas = root.querySelector('[data-tw-xmas]');
@@ -246,6 +248,23 @@
     ai.addEventListener('pointercancel', () => { drag = null; });
     // 提示气泡：首次加载 3 秒
     const tip = root.querySelector('[data-tw-tip]'); tip.classList.add('show'); setTimeout(() => tip.classList.remove('show'), 3200);
+
+    // 微信小游戏面板宿主（点微信面板右下 ＋ 打开）
+    let gamesLayer = null, gamesInst = null;
+    function openGames(plusBtn) {
+      if (!global.WXGames) { if (state.onEvent) state.onEvent({kind: 'wxgames-missing'}); return; }
+      if (!gamesLayer) { gamesLayer = document.createElement('div'); gamesLayer.className = 'twp-games'; gamesLayer.innerHTML = '<div class="twp-games-host" style="position:absolute;inset:0"></div>'; root.appendChild(gamesLayer); }
+      gamesLayer.classList.add('show');
+      const hostEl = gamesLayer.querySelector('.twp-games-host'); hostEl.style.position = 'absolute'; hostEl.style.inset = '0';
+      gamesInst = global.WXGames.mount(hostEl, {
+        contacts: (state.view.contacts || []).map(c => ({id: c.id, name: c.name || c.id})),
+        getView: () => state.view,
+        onPlay: (payload) => state.onPlay ? state.onPlay(payload) : Promise.resolve({}),
+        onSettle: (payload) => state.onSettle ? state.onSettle(payload) : Promise.resolve({}),
+        onClose: () => { gamesLayer.classList.remove('show'); },
+      });
+    }
+    root.querySelectorAll('[data-tw-close]').forEach(b => b.onclick = (e) => { e.stopPropagation(); closePanel(); });
 
     // 时钟
     const timeEl = root.querySelector('[data-tw-time]');

@@ -290,3 +290,5 @@ input[type=file]{color:var(--fw-muted)}
 .probar .pjlist{display:flex;gap:4px;flex-wrap:wrap}
 .probar .pj,.probar .pl{font-size:10.5px;padding:2px 6px;border-radius:999px;background:rgba(167,149,216,.16);color:var(--fw-ink);white-space:nowrap}
 .probar .pl{background:rgba(127,199,164,.16);color:#9bd9bd}.probar .pl.sim{background:rgba(201,154,107,.18);color:var(--fw-ember)}
+
+.sysbubble{text-align:center;font-size:11px;color:#b08c98;background:rgba(251,238,242,.08);border:1px dashed rgba(240,211,220,.35);border-radius:999px;padding:4px 12px;margin:8px auto;max-width:92%;width:fit-content;line-height:1.5}

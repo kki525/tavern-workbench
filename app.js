@@ -551,6 +551,7 @@ function renderChat() {
     '<input id="gwBase" placeholder="Base URL e.g. http://127.0.0.1:8791/v1" value="' + esc(state.gateway.baseUrl) + '"><input id="gwModel" placeholder="model" value="' + esc(state.gateway.model) + '" style="max-width:130px"><input class="key" type="password" id="gwKey" placeholder="api key（可空）" value="' + esc(state.gateway.apiKey) + '"><button class="btn sm" id="gwSave">保存</button></div>' +
     '<div class="scroll" id="chatScroll"><div class="turn-meta">第 1 章开场已解锁：' + esc(((state.view && state.view.characters) || []).map(c => c.name).join('、')) + '。发一句话推进剧情；状态由规则引擎校验落库。</div>' +
     msgs.map(m => {
+      if (m.kind === 'wxgame') return '<div class="sysbubble">🎲 ' + esc(m.text || '') + '</div>';
       if (m.kind === 'asset') return '<div class="asset-card"><div class="pic" style="' + (m.url ? 'background-image:url(\'' + esc(m.url) + '\')' : '') + '">' + (m.url ? '' : '〔' + esc(m.type || 'image') + ' · ' + esc(m.title) + '〕') + '</div><div class="cap">📎 ' + esc(m.title) + ' · ' + esc(m.placement === 'before_text' ? '正文前' : '正文后') + (m.caption ? ' — ' + esc(m.caption) : '') + '</div></div>';
       const turn = turns.find(t => t.id === m.turnId);
       if (m.role === 'user') return '<div class="msg user"><div class="who">玩家</div><div class="bubble">' + esc(m.text) + '</div></div>';
@@ -667,7 +668,8 @@ function renderPlayer() {
   }
   html += '<div class="storylog"><div class="small muted" style="margin-bottom:4px">主楼（按回合：正文 + 图包资产插入）</div>';
   v.messages.forEach(m => {
-    if (m.kind === 'text') html += '<div class="sline ' + (m.role === 'user' ? 'u' : '') + '">' + (m.role === 'user' ? '▸ 你：' : '') + esc(m.text) + '</div>';
+    if (m.kind === 'wxgame') html += '<div class="sysbubble">🎲 ' + esc(m.text || '') + '</div>';
+    else if (m.kind === 'text') html += '<div class="sline ' + (m.role === 'user' ? 'u' : '') + '">' + (m.role === 'user' ? '▸ 你：' : '') + esc(m.text) + '</div>';
     else if (m.kind === 'asset') html += '<div class="asset-card"><div class="pic" style="' + (m.url ? 'background-image:url(\'' + esc(m.url) + '\')' : '') + '">' + (m.url ? '' : '〔图包资产 · ' + esc(m.title) + '〕') + '</div><div class="cap">' + esc(m.title) + (m.caption ? ' — ' + esc(m.caption) : '') + '</div></div>';
   });
   if (!v.messages.length) html += '<div class="empty">还没有对话。去「试聊」发送第一句。</div>';
@@ -692,6 +694,8 @@ function renderPlayer() {
       view: Object.assign({}, v, {flags: (state.save && state.save.state && Object.keys(state.save.state.flags || {}).filter(k => state.save.state.flags[k])) || []}),
       onAi: () => { switchTab('chat'); const inp = $('#chatInput'); if (inp) { inp.focus(); inp.placeholder = '跟 AI 说你想做什么（例如：帮我把这段剧情写下去）'; } toast('已切到试聊，和 AI 对话'); },
       onEvent: (ev) => toast('小手机事件：' + ev.kind + (ev.text ? ' · ' + ev.text : '')),
+      onPlay: async (payload) => { try { const d = await api('/stories/' + state.storyId + '/saves/' + state.saveId + '/wxgame/play', 'POST', Object.assign({gateway: state.gateway}, payload)); return d; } catch (e) { return {}; } },
+      onSettle: async (payload) => { try { const d = await api('/stories/' + state.storyId + '/saves/' + state.saveId + '/wxgame/settle', 'POST', payload); await refreshSave(); const host = $('#miniPhoneHost'); if (host && state.miniPhone && state.miniPhone.el) { const v = Object.assign({}, state.view, {chats: Object.assign({}, state.view.chats)}); state.miniPhone.update(v); } return d; } catch (e) { return {}; } },
     });
   }
   if (useMini) { if (!comps.some(c => c.sandboxCode)) return; }

@@ -1458,6 +1458,12 @@ class Engine:
             else:
                 gw_for_step = self._route_gateway(story, payload, "writer")
                 asm = assemble_messages(story, state, save, selected_lore, brief, user_text, str(payload.get("style") or cfg.get("stylePrompt") or ""))
+                # 微信小游戏结算气泡：只进对话历史、低权重、不进人物状态本/长期记忆
+                wxgames = [m for m in (save.get("messages") or []) if m.get("kind") == "wxgame"][-4:]
+                if wxgames:
+                    gmessages = [{"role": "user", "content": "【微信小游戏·系统气泡（低权重，仅作最近互动）】" + " / ".join(str(g.get("text") or "") for g in wxgames)}]
+                    # insert before the final user input, after history
+                    asm["messages"] = asm["messages"][:-2] + [{"role": "system", "content": "（以下是最近几局微信小游戏的结果，仅供参考，不当设定用）"}] + gmessages + asm["messages"][-2:] if len(asm["messages"]) >= 2 else asm["messages"] + gmessages
                 sched.append({"agent": "Assemble", "mode": "固定层序 · 尾部高权重", "note": "L0 %d / L1 %d / L2 %d / L3 %d / 对话 %d / 尾部 %d tokens（预算 %d）" % (
                     asm["audit"]["L0"]["tokens"], asm["audit"]["L1"]["tokens"], asm["audit"]["L2"]["tokens"], asm["audit"]["L3"]["tokens"],
                     asm["audit"]["history"]["tokens"], asm["audit"]["tail"]["tokens"], asm["audit"]["totalBudget"])})
@@ -1896,6 +1902,7 @@ class Engine:
                 "chapterName": chapter_name(story, state.get("chapter")), "scene": state.get("scene"),
                 "vars": vars_view, "characters": chars, "album": album, "moments": moments, "forum": forum,
                 "chats": chats, "contacts": contacted, "openings": openings, "components": comps,
+                "wxGames": save.get("wxGameHistory") or [], "gameLog": save.get("gameLog") or [],
                 "proactive": save.get("proactiveLog") or [], "proactiveJobs": [j for j in (save.get("proactiveJobs") or []) if j.get("status") == "pending"],
                 "unreadProactive": int(save.get("unreadProactive") or 0),
                 "proactiveChats": save.get("proactiveTexts") or {},
@@ -1906,6 +1913,86 @@ class Engine:
                 "chapterAxis": [{"n": c.get("n"), "name": c.get("name"), "unlocked": as_number(c.get("n"), 0) <= as_number(state.get("chapter"), 0),
                                  "unlockCharacters": [cid for cid in (c.get("unlockCharacters") or []) if cid in ((state.get("unlocked") or {}).get("characters") or [])]} for c in story.get("chapters") or []],
             }
+
+    # ---------------- WeChat mini-games (微信小游戏：角色陪玩 + 结算气泡) ----------------
+    def _llm_edit(self, story: Dict[str, Any], save: Dict[str, Any], payload: Dict[str, Any], system: str, user: str,
+                  temperature: float = 0.9, max_tokens: int = 300) -> Optional[str]:
+        """小模型/主网关短调用（游戏陪玩台词、回合回应）。未配置或失败返回 None → 调用方用本地模板。"""
+        gw = self.gateway_for(payload)
+        if not gw.configured():
+            return None
+        try:
+            # reasoning models spend hidden tokens; keep a floor so the one-line reply isn't starved
+            resp = gw.chat(system, user, temperature=temperature, max_tokens=max(int(max_tokens), 400))
+            line = (resp.get("content") or "").strip()
+            if not line:
+                resp = gw.chat(system + "\n只输出那一句台词，不要思考。", "直接给台词：" + user[:220], temperature=temperature, max_tokens=400)
+                line = (resp.get("content") or "").strip()
+            return line or None
+        except GatewayError:
+            return None
+
+    def wx_game_play(self, story_id: str, save_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """一轮小游戏玩法：带角色人设/口癖（渐进阶段）与最近对局摘要的短回应；延迟生成。"""
+        story = self.get_story(story_id); save = self.get_save(story_id, save_id)
+        p = payload or {}
+        game = str(p.get("game") or "rps")
+        char_id = str(p.get("charId") or "").strip()
+        char = next((c for c in story.get("characters") or [] if c.get("id") == char_id), None)
+        if not char or char_id not in ((save.get("state", {}).get("unlocked") or {}).get("characters") or []):
+            raise EngineError("未解锁角色不能陪玩（零剧透）")
+        stage = char_stage(story, save.get("state") or {}, char)
+        persona = "你是「%s」（%s）。性格：%s；说话：%s。%s%s" % (
+            char.get("name"), char.get("role") or "", char.get("personality") or "", char.get("speech") or "",
+            ("当前阶段：" + str(stage.get("note"))) if stage.get("note") else "",
+            (" 口吻示例：" + " / ".join("「%s」" % x for x in (stage.get("fewShot") or [])[:2])) if stage.get("fewShot") else "")
+        recent = ""
+        lg = save.get("gameLog") or []
+        last_of_char = [g for g in lg if g.get("charId") == char_id][-2:]
+        if last_of_char:
+            recent = "最近对局：" + "；".join("%s（%s→%s：%s）" % (g.get("game"), g.get("playerMove"), g.get("charMove"), g.get("result")) for g in last_of_char) + "。别重复上一句。"
+        scene = "当前剧情：第 %s 章 %s。%s" % (save.get("state", {}).get("chapter"), chapter_name(story, save.get("state", {}).get("chapter")), recent)
+        system = "你在微信里陪用户玩小游戏。只输出一句角色台词，30 字内，口语，带人设口癖；不要旁白，不要解释，不要露 AI 身份。\n" + persona
+        if game == "rps":
+            user = scene + "\n你刚出了「%s」，对方出了「%s」，结果：%s。说一句反应。" % (p.get("charMove"), p.get("playerMove"), p.get("result") or "")
+        elif game == "card":
+            user = scene + "\n你抽到了一张「%s」（品质：%s）。说一句吐槽。" % (p.get("cardName") or "SSR", p.get("rarity") or "N")
+        elif game == "quiz":
+            user = scene + "\n对方答%s了你的题「%s」（正确答案：%s）。说一句反应。" % ("对" if p.get("correct") else "错", p.get("question") or "", p.get("answer") or "")
+        elif game == "redpacket":
+            user = scene + "\n你发了个红包（%s），说一句。" % (p.get("amount") or "0.88")
+        elif game == "listen":
+            user = scene + "\n你们在猜歌名：「%s」，对方猜「%s」，%s。说一句反应。" % (p.get("title") or "", p.get("guess") or "", "对了" if p.get("correct") else "不对")
+        else:
+            user = scene + "\n对方发来「%s」。说一句。" % (p.get("event") or "")
+        line = self._llm_edit(story, save, p, system, user, temperature=0.95, max_tokens=120)
+        return {"ok": True, "line": line, "simulated": line is None, "charId": char_id}
+
+    def wx_game_settle(self, story_id: str, save_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """结算：生成一条系统气泡放进对话历史（低权重）；只记最近一局摘要进 gameLog，不进人物状态本。"""
+        from datetime import datetime
+        p = payload or {}; game = str(p.get("game") or "rps")
+        char_id = str(p.get("charId") or "").strip()
+        result = str(p.get("result") or "done")[:30]
+        summary = str(p.get("summary") or "")[:160]
+        line = str(p.get("line") or "").strip()[:120]
+        with self.lock:
+            story = self.get_story(story_id); save = self.get_save(story_id, save_id)
+            char = next((c for c in story.get("characters") or [] if c.get("id") == char_id), None)
+            if not char:
+                raise EngineError("角色不存在")
+            if char_id not in ((save.get("state", {}).get("unlocked") or {}).get("characters") or []):
+                raise EngineError("未解锁角色不能结算（零剧透）")
+            label = {"rps": "猜拳", "card": "抽卡", "quiz": "答题", "redpacket": "红包", "listen": "一起听歌", "location": "位置共享"}.get(game, game)
+            msg = {"id": new_id("wxg"), "kind": "wxgame", "game": game, "from": char_id, "charName": char.get("name"),
+                   "result": result, "line": line, "summary": summary, "at": now_iso(),
+                   "text": "[微信%s] %s → %s%s" % (label, p.get("playerMove") or "", p.get("charMove") or result, ("：" + line) if line else "")}
+            save.setdefault("messages", []).append(msg)
+            save.setdefault("wxGameHistory", []).append(msg)
+            entry = {"at": msg["at"], "game": game, "charId": char_id, "playerMove": p.get("playerMove"), "charMove": p.get("charMove"), "result": result, "summary": summary[:120]}
+            lg = save.setdefault("gameLog", []); lg.append(entry); del lg[:-10]
+            save["updatedAt"] = now_iso(); self._save_save(story_id)
+        return {"ok": True, "message": msg}
 
     # ---------------- tasks ----------------
     def start_component_task(self, story_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:

@@ -345,6 +345,17 @@ def proactive_tick(h, m, body):
     return dict(ENGINE.proactive_tick(), ok=True)
 
 
+# ----------------------------- WeChat mini-games -----------------------------
+@route("POST", r"/api/stories/([^/]+)/saves/([^/]+)/wxgame/play")
+def wxgame_play(h, m, body):
+    return dict(ENGINE.wx_game_play(m.group(1), m.group(2), body), ok=True)
+
+
+@route("POST", r"/api/stories/([^/]+)/saves/([^/]+)/wxgame/settle")
+def wxgame_settle(h, m, body):
+    return dict(ENGINE.wx_game_settle(m.group(1), m.group(2), body), ok=True)
+
+
 # ----------------------------- stories -----------------------------
 
 @route("GET", r"/api/health")
