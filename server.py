@@ -150,13 +150,18 @@ def _sanitize_icon(name: str) -> str:
 
 def _framework_icons_files() -> List[Dict[str, str]]:
     out = []
-    seen = set()
     if ICONS_DIR.exists():
-        # prefer svg when both .svg and .png exist for the same icon name
-        for p in sorted(ICONS_DIR.iterdir(), key=lambda x: (0 if x.suffix.lower() == ".svg" else 1, x.name)):
-            if p.suffix.lower() in (".svg", ".png", ".webp") and p.is_file() and p.stem not in seen:
-                seen.add(p.stem)
-                out.append({"name": p.stem, "file": p.name, "type": p.suffix.lower().lstrip(".")})
+        # root icons first (dog theme), then line/ (12 purple stroke icons: creation/chat/player/import/chapters/lore/assets/state/components/settings/agent/layout)
+        dirs = [(ICONS_DIR, ""), (ICONS_DIR / "line", "line/")]
+        for d, prefix in dirs:
+            if not d.is_dir():
+                continue
+            seen = set()
+            # prefer svg when both .svg and .png exist for the same icon name
+            for p in sorted(d.iterdir(), key=lambda x: (0 if x.suffix.lower() == ".svg" else 1, x.name)):
+                if p.suffix.lower() in (".svg", ".png", ".webp") and p.is_file() and p.stem not in seen:
+                    seen.add(p.stem)
+                    out.append({"name": prefix + p.stem, "file": prefix + p.name, "type": p.suffix.lower().lstrip(".")})
     return out
 
 
@@ -251,10 +256,12 @@ def framework_icon_upload(h, m, body):
     return {"ok": True, "name": name, "file": name + "." + ext, "type": ext}
 
 
-@route("GET", r"/api/framework/icon/([^/]+)")
+@route("GET", r"/api/framework/icon/((?:line/)?[^/]+)")
 def framework_icon_get(h, m, body):
-    name = re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fff.]", "", urllib.parse.unquote(m.group(1)))
-    p = (ICONS_DIR / name).resolve()
+    raw = urllib.parse.unquote(m.group(1))
+    sub = "line/" if raw.startswith("line/") else ""
+    name = re.sub(r"[^A-Za-z0-9_\-\u4e00-\u9fff.]", "", raw[len(sub):])
+    p = (ICONS_DIR / sub / name).resolve()
     if not str(p).startswith(str(ICONS_DIR.resolve())) or not p.exists() or not p.is_file():
         return {"ok": False, "error": "icon not found"}, 404
     ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"

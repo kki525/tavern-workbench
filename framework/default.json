@@ -21,21 +21,27 @@
     "display": "\"Ma Shan Zheng\", \"Long Cang\", \"Noto Serif SC\", cursive",
     "mono": "\"SF Mono\", Menlo, monospace"
   },
-  "radius": {"card": 18, "small": 12},
+  "radius": {
+    "card": 18,
+    "small": 12
+  },
   "icons": {
     "brand": "打捞星",
-    "studio": "齿轮",
-    "chat": "信标",
-    "player": "月亮",
-    "import": "打捞星",
-    "axis": "齿轮",
-    "lore": "信标",
-    "assets": "月亮",
-    "state": "齿轮",
-    "comp": "打捞星",
-    "config": "齿轮",
-    "agent": "打捞星",
-    "status": "信标"
+    "studio": "line/creation",
+    "chat": "line/chat",
+    "player": "line/player",
+    "import": "line/import",
+    "axis": "line/chapters",
+    "lore": "line/lore",
+    "assets": "line/assets",
+    "state": "line/state",
+    "comp": "line/components",
+    "config": "line/settings",
+    "agent": "line/agent",
+    "fw": "line/layout",
+    "status": "信标",
+    "overview": "line/layout",
+    "characters": "line/player"
   },
   "customized": false
 }

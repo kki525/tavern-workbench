@@ -140,7 +140,7 @@ function fwIconPreview(name, size) {
 
 function renderFramework(main) {
   const fw = fwCurrent(); const p = fw.palette || {}; const f = fw.fonts || {}; const r = fw.radius || {}; const icons = fw.icons || {};
-  let html = '<div class="panel-head"><h2>界面框架 <span class="chip accent fw-name">' + esc(fw.name || fw.id || '') + '</span></h2><p>工作台整套 UI 的配色、字体、圆角与图标。默认是「废土·打捞星海」；改这里等于换框架，改完点「保存并应用」。</p><span class="grow"></span>' +
+  let html = '<div class="panel-head"><button class="btn sm" id="fwBack">‹ 设置</button><h2>界面框架 <span class="chip accent fw-name">' + esc(fw.name || fw.id || '') + '</span></h2><p>工作台整套 UI 的配色、字体、圆角与图标。默认是「废土·打捞星海」；改这里等于换框架，改完点「保存并应用」。</p><span class="grow"></span>' +
     (FW.dirty ? '<span class="chip warn">有未保存的改动</span>' : '') + '<button class="btn sm" id="fwExport">导出框架 JSON</button><button class="btn sm" id="fwReset">恢复默认</button><button class="btn sm primary" id="fwSave">保存并应用</button></div>';
   html += '<div class="grid2"><div class="card"><h3>配色</h3>';
   FW_PALETTE_KEYS.forEach(([k, label]) => {
@@ -177,6 +177,7 @@ function renderFramework(main) {
   $$('[data-fw-radius]', main).forEach(el => el.addEventListener('change', () => fwDraftSet('radius.' + el.dataset.fwRadius, Number(el.value))));
   $$('[data-fw-icon-select]', main).forEach(el => el.addEventListener('change', () => { fwDraftSet('icons.' + el.dataset.fwIconSelect, el.value); renderStudio(); }));
   $$('[data-fw-icon-upload]', main).forEach(el => el.addEventListener('change', () => { const f = el.files && el.files[0]; if (f) fwUploadIcon(el.dataset.fwIconUpload, f); }));
+  const _back = $('#fwBack', main); if (_back) _back.onclick = () => { state.showFramework = false; state.studioTab = 'settings'; const v = $('#view-studio'); if (v) v.dataset.tab = ''; renderStudio(); };
   $('#fwSave', main).onclick = fwSave;
   $('#fwReset', main).onclick = fwReset;
   $('#fwExport', main).onclick = () => { const blob = new Blob([JSON.stringify(fwCurrent(), null, 2)], {type: 'application/json'}); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'framework-' + (fw.id || 'custom') + '.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 500); };

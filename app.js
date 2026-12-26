@@ -14,7 +14,7 @@ const LS_KEY = 'tavern-workbench:v2:';
 const state = {
   stories: [], storyId: null, story: null, registry: [], sources: [],
   saveId: null, save: null, view: null, logs: null, logTab: 'scheduler',
-  tab: 'studio', studioTab: 'axis', selectedAsset: null,
+  tab: 'studio', studioTab: 'overview', selectedAsset: null,
   gateway: loadJSON('gateway', {baseUrl: '', apiKey: '', model: ''}),
   busy: false,
 };
@@ -128,8 +128,8 @@ function renderAll() {
 
 /* ================================================================== STUDIO */
 const STUDIO_TABS = [
-  ['axis', '轴', '章节轴'], ['lore', '书', '设定库'], ['assets', '图', '资产触发'], ['state', '变', '故事状态'],
-  ['comp', 'UI', '前端组件'], ['config', '⚙', '故事配置'], ['agent', '✦', '架构 Agent'], ['fw', '框', '界面框架'],
+  ['overview', '总', '总览'], ['axis', '章', '章节轴'], ['characters', '人', '人物'], ['lore', '书', '设定库'],
+  ['assets', '图', '资产触发'], ['state', '变', '故事状态'], ['comp', 'UI', '前端组件'], ['settings', '设', '设置'],
 ];
 function renderStudio() {
   const view = $('#view-studio');
@@ -140,9 +140,113 @@ function renderStudio() {
   }
   const main = $('#studioMain', view); if (!main) return;
   const scroll = main.scrollTop;
-  if (state.studioTab === 'fw' && typeof renderFramework === 'function') { renderFramework(main); } else ({axis: renderAxis, lore: renderLore, assets: renderAssets, state: renderStatePanel, comp: renderComponents, config: renderConfig, agent: renderArchitect}[state.studioTab] || renderAxis)(main);
+  if (['config', 'agent', 'fw'].includes(state.studioTab)) state.studioTab = 'settings';
+  if (state.showFramework && typeof renderFramework === 'function') { renderFramework(main); } else {
+  const renderers = {overview: renderOverview, axis: renderAxis, characters: renderCharacters, lore: renderLore, assets: renderAssets, state: renderStatePanel, comp: renderComponents, settings: renderSettings};
+  (renderers[state.studioTab] || renderOverview)(main);
+  }
   main.scrollTop = scroll;
   if (typeof fwApplyIcons === 'function') fwApplyIcons(main);
+}
+
+/* ================================================================== 总览 / 人物 / 设置（① 改造） */
+function gateSummary(g) {
+  if (!g || !Object.keys(g).length) return '公开（无门控）';
+  return '门控：' + gateText(g).replace('变量 chapter', '第').replace(/^全部满足：/, '');
+}
+function renderOverview(main) {
+  const st = state.story; const v = state.view || {}; const cur = Number((state.save && state.save.state || {}).chapter || 1);
+  const chars = (v.characters || []); const all = st.characters || [];
+  const allNames = all.map(c => c.name);
+  const locked = all.filter(c => !chars.some(x => x.id === c.id));
+  const assets = (st.assetPacks || []).reduce((n, p) => n + (p.assets || []).length, 0);
+  const ops = [['写章节目标', 'axis'], ['编辑人物卡', 'characters'], ['设定库', 'lore'], ['资产触发', 'assets'], ['故事状态', 'state'], ['前端组件', 'comp'], ['设置', 'settings']];
+  const h = [];
+  h.push('<div class="panel-head"><h2>总览</h2><p>一屏看全这个故事：前提、章节进度、人物、解锁缺口，点卡直达编辑。</p><span class="grow"></span><button class="btn sm" data-ov-go="axis">完整章节轴 →</button></div>');
+  h.push('<div class="ov-grid">');
+  h.push('<div class="card ov-premise"><h3>前提 <span class="chip">' + esc(st.title || '') + '</span></h3><p class="ov-text">' + esc((st.premise || '').slice(0, 420) || '（还没写前提，去 章节轴 补）') + '</p><div class="ov-meta"><span class="chip accent">第 ' + cur + ' 章 / 共 ' + (st.chapters || []).length + ' 章</span><span class="chip">已解锁人物 ' + chars.length + ' / ' + all.length + '</span>' + (locked.length ? '<span class="chip warn">未解锁 ' + locked.length + ' 人</span>' : '') + '<span class="chip">设定 ' + (st.lore || []).length + ' 条</span><span class="chip">图包资产 ' + assets + ' 张</span></div>' + '<div class="ov-preq"><span class="small muted">还缺的：</span>' + ((cur >= (st.chapters || []).length) ? '<span class="chip ok">章节已到末章</span>' : '<span class="chip warn">下一章 ' + (cur + 1) + '</span>') + (!chars.length ? '<span class="chip warn">还没解锁任何人物</span>' : '') + (!(st.lore || []).some(e => e.gate) ? '<span class="chip warn">设定库没有门控条目</span>' : '') + '</div></div>');
+  h.push('<div class="card ov-axis"><h3>章节轴缩略 <span class="chip">当前第 ' + cur + ' 章</span></h3><div class="ov-strip">' + ((st.chapters || []).map(c => {
+    const on = Number(c.n) === cur, past = Number(c.n) < cur;
+    return '<button class="ov-ch' + (on ? ' on' : '') + (past ? ' past' : '') + '" data-ov-go="axis" data-go-ch="' + esc(c.n) + '"><b>第 ' + esc(c.n) + ' 章</b><span>' + esc(c.name || '') + '</span><small>' + ((c.unlockCharacters || []).length ? '+' + (c.unlockCharacters || []).length + '人' : '无解锁') + ((c.goal || '').length ? ' · 有目标' : ' · 缺目标') + '</small></button>';
+  }).join('') || '<div class="empty">还没有章节</div>') + '</div></div>');
+  h.push('</div>');
+  // people
+  h.push('<div class="ov-sec"><div class="panel-head"><h2>人物 <span class="chip accent">' + chars.length + ' 已解锁</span><span class="chip">' + all.length + ' 共</span></h2><span class="grow"></span><button class="btn sm" data-ov-go="characters">人物卡 →</button></div><div class="ov-people">');
+  all.forEach(c => {
+    const unlocked = chars.some(x => x.id === c.id);
+    if (!unlocked) { h.push('<button class="pcard locked" data-ov-go="characters"><span class="pav">？</span><span class="pmeta"><b>' + esc(c.name) + '</b><small>未解锁 · 拖到章节轴对应章节才出现</small></span></button>'); return; }
+    h.push('<button class="pcard" data-ov-go="characters" data-go-char="' + esc(c.id) + '"><span class="pav">' + esc((c.name || '?').slice(0, 1)) + '</span><span class="pmeta"><b>' + esc(c.name) + '</b><small>' + esc(c.role || '人物') + ' · ' + esc((c.bio || '').replace(/\n/g, ' ').slice(0, 36)) + '</small></span></button>');
+  });
+  h.push('</div></div>');
+  // actions
+  h.push('<div class="card ov-actions"><h3>继续创作</h3><div class="ov-btns">' + ops.map(o => '<button class="btn" data-ov-go="' + o[1] + '">' + esc(o[0]) + '</button>').join('') + '</div><p class="small muted mt">章节轴里拖人物 = 解锁；拖图片 = 该章出现时触发；未解锁人物不会出现在检索/正文/小手机（零剧透）。</p></div>');
+  main.innerHTML = h.join('');
+  $$('[data-ov-go]', main).forEach(b => b.onclick = () => { state.studioTab = b.dataset.ovGo; if (b.dataset.goChar) state.selectedChar = b.dataset.goChar; if (b.dataset.goCh) state.selectedChapter = b.dataset.goCh; const v2 = $('#view-studio'); if (v2) v2.dataset.tab = ''; renderStudio(); });
+}
+
+function renderCharacters(main) {
+  const st = state.story; const v = state.view || {}; const all = st.characters || [];
+  const chars = v.characters || []; const unlockedIds = chars.map(c => c.id);
+  if (!state.selectedChar || !all.some(c => c.id === state.selectedChar)) state.selectedChar = (chars[0] || all[0] || {}).id || null;
+  const cur = state.selectedChar ? all.find(c => c.id === state.selectedChar) : null;
+  const unlocked = cur ? unlockedIds.includes(cur.id) : false;
+  const rel = cur ? ((state.save && state.save.state && state.save.state.relationships || {})[cur.id] || cur.initialRelationship || {}) : {};
+  const chOf = cur ? (st.chapters || []).filter(c => (c.unlockCharacters || []).includes(cur.id)).map(c => '第 ' + c.n + ' 章 ' + (c.name || '')) : [];
+  const loreOf = cur ? (st.lore || []).filter(e => e.boundCharacter === cur.id || (e.keywords || []).some(k => (cur.name || '').includes(k))) : [];
+  let html = '<div class="panel-head"><h2>人物</h2><p>每张角色卡都是结构化字段：头像/姓名/身份/性格/说话方式/关系/秘密/出场章节/关联设定；未解锁人物显示剪影卡。</p><span class="grow"></span><button class="btn sm primary" id="addChar">＋ 人物</button></div>';
+  html += '<div class="chars-split"><div class="chars-list">';
+  all.forEach(c => {
+    const on = c.id === state.selectedChar; const un = unlockedIds.includes(c.id);
+    html += '<button class="char-item' + (on ? ' on' : '') + (un ? '' : ' sil') + '" data-char="' + esc(c.id) + '"><span class="pav sm">' + (un ? esc((c.name || '?').slice(0, 1)) : '？') + '</span><span class="grow"><b>' + esc(c.name || c.id) + (c.core ? ' <i class="chip accent">核心</i>' : '') + '</b><small>' + esc(c.role || '') + (un ? '' : ' · 未解锁') + '</small></span></button>';
+  });
+  html += '</div><div class="char-detail">';
+  if (!cur) html += '<div class="empty">还没有人物，点「＋ 人物」新建。</div>';
+  else {
+    html += '<div class="card"><div class="row"><div class="pav big">' + (unlocked ? esc((cur.name || '?').slice(0, 1)) : '？') + '</div><div class="grow"><div class="row"><label class="f" style="max-width:140px"><span>姓名</span><input type="text" data-cf="name" value="' + esc(cur.name || '') + '"></label><label class="f"><span>身份 / 角色</span><input type="text" data-cf="role" value="' + esc(cur.role || '') + '"></label>' + (unlocked ? '' : '<span class="chip warn">锁住：拖到章节轴对应章节才解锁</span>') + '</div></div></div>' +
+      '<div class="row"><label class="f"><span>性格标签（逗号分隔）</span><input type="text" data-cf="personality" value="' + esc(cur.personality || '') + '" placeholder="冷、拧、嘴硬心软"></label><label class="f"><span>说话方式 / 口癖</span><input type="text" data-cf="speech" value="' + esc(cur.speech || '') + '" placeholder="短句，少标点，越急越短"></label></div>' +
+      '<label class="f"><span>经历 / 背景（完整经历，给生成 Agent 的人设）</span><textarea data-cf="bio">' + esc(cur.bio || '') + '</textarea></label>' +
+      '<div class="row"><label class="f" style="max-width:130px"><span>好感 affection</span><input type="number" data-cf="rel_affection" value="' + esc(rel.affection ?? 0) + '"></label><label class="f" style="max-width:130px"><span>信任 trust</span><input type="number" data-cf="rel_trust" value="' + esc(rel.trust ?? 0) + '"></label>' +
+      '<label class="switch"><input type="checkbox" data-cf="core"' + (cur.core ? ' checked' : '') + '> 核心人物（核心设定与核心人设走 L0 常驻）</label></div>' +
+      '<label class="f"><span>秘密 / 剧透（放这里或设定库里带门控的条目；未解锁不会进上下文）</span><textarea data-cf="secret" placeholder="示例：真正的身份是……（第 N 章才揭示）">' + esc(cur.secret || '') + '</textarea></label></div>';
+    html += '<div class="grid2 mt"><div class="card"><h3>出场章节</h3>' + (chOf.length ? chOf.map(x => '<span class="chip accent">' + esc(x) + '</span>').join(' ') : '<span class="muted small">尚未排入章节（去 章节轴 把人物拖到章节 → 自动生成门控 chapter&gt;=n）</span>') + '<p class="small muted mt">已在 <b>' + (state.save && state.save.state && state.save.state.unlocked && (state.save.state.unlocked.characters || []).includes(cur.id) ? '当前存档已解锁' : '当前存档未解锁') + '</b>' + (unlocked ? '' : '（未解锁：正文检索/小手机都不会出现该人物）') + '</p></div>' +
+      '<div class="card"><h3>关联设定</h3>' + (loreOf.length ? loreOf.map(e => '<div class="row small"><span class="chip">' + esc(e.title) + '</span><span class="muted">' + esc(gateSummary(e.gate)) + '</span></div>').join('') : '<span class="muted small">没有绑定该人物的设定条目</span>') + '</div></div>' +
+      '<div class="row mt"><button class="btn danger sm" id="delChar">删除人物</button><span class="small muted">保存是自动的；删人物不删章节轴里对它的引用。</span></div>';
+  }
+  html += '</div></div>';
+  main.innerHTML = html;
+  $$('[data-char]', main).forEach(b => b.onclick = () => { state.selectedChar = b.dataset.char; renderCharacters(main); });
+  if (cur) {
+    $$('[data-cf]', main).forEach(el => el.addEventListener('change', () => {
+      const f = el.dataset.cf;
+      if (f === 'rel_affection' || f === 'rel_trust') { const st2 = state.save && state.save.state; if (st2) { st2.relationships = st2.relationships || {}; st2.relationships[cur.id] = Object.assign({affection: 0, trust: 0, notes: []}, st2.relationships[cur.id] || {}); st2.relationships[cur.id][f === 'rel_affection' ? 'affection' : 'trust'] = Number(el.value) || 0; } }
+      else if (f === 'core') cur.core = el.checked;
+      else cur[f] = el.value;
+      mutate();
+    }));
+    const del = $('#delChar', main); if (del) del.onclick = () => { if (!confirm('删除人物「' + (cur.name || cur.id) + '」？')) return; const i = st.characters.indexOf(cur); st.characters.splice(i, 1); state.selectedChar = null; mutate(); renderStudio(); };
+  }
+  const add = $('#addChar', main); if (add) add.onclick = () => {
+    const id = uid('char'); st.characters.push({id, name: '新人物', role: '', bio: '', personality: '', speech: '', secret: '', core: false, initialRelationship: {affection: 0, trust: 0}});
+    state.selectedChar = id; mutate(); renderCharacters(main); toast('已新增人物，拖到章节轴对应章节即可解锁');
+  };
+}
+
+function renderSettings(main) {
+  const st = state.story;
+  let html = '<div class="panel-head"><h2>设置</h2><p>网关只在这里配一处；高级里收着架构 Agent、界面框架、生成参数与流水线开关。</p></div>';
+  const gw = state.gateway || {};
+  html += '<div class="card"><h3>模型网关 <span class="chip ' + (gw.baseUrl && gw.model ? 'accent' : 'warn') + '">' + (gw.baseUrl && gw.model ? '已配置' : '未配置（本地模拟）') + '</span></h3><div class="row"><label class="f"><span>OpenAI 兼容 Base URL</span><input id="setBase" type="url" value="' + esc(gw.baseUrl || '') + '" placeholder="http://127.0.0.1:8791/v1"></label><label class="f" style="max-width:140px"><span>模型</span><input id="setModel" type="text" value="' + esc(gw.model || '') + '" placeholder="deepseek-flash"></label><label class="f"><span>API Key（可空；只存浏览器）</span><input id="setKey" type="password" value="' + esc(gw.apiKey || '') + '"></label></div><div class="row mt"><button class="btn primary" id="setGwSave">保存网关</button><button class="btn" id="setGwProbe">测试连通</button><span id="setGwRes" class="small muted"></span></div></div>';
+  html += '<details class="adv mt"><summary>高级 · 架构 Agent 与界面框架</summary><div class="card mt"><h3>架构 Agent</h3><p class="small muted">一句话描述故事 → 生成章节/人物/设定骨架，再落成表单让你改。</p><div class="row"><input id="setArchPrompt" type="text" placeholder="例如：一个雨夜电台城，女主找失踪的姐姐…" style="flex:1"><button class="btn" id="setArchGo">生成骨架</button></div><pre class="json mt" id="setArchOut" style="display:none"></pre></div><div class="card mt"><h3>界面框架（配色/字体/图标）</h3><div class="row"><button class="btn sm" id="setGoFw">打开界面框架</button><span class="small muted">当前：' + esc((typeof fwCurrent === "function" && fwCurrent().name) || '废土·打捞星海') + '</span></div></div></details>';
+  html += '<details class="adv mt"><summary>高级 · 生成参数 / 流水线 / Agent 提示词</summary><div id="setConfigMount" class="mt"></div></details>';
+  main.innerHTML = html;
+  $('#setGwSave', main).onclick = () => { state.gateway = {baseUrl: $('#setBase', main).value.trim(), model: $('#setModel', main).value.trim(), apiKey: $('#setKey', main).value.trim()}; saveJSON('gateway', state.gateway); toast('网关已保存'); renderSettings(main); };
+  $('#setGwProbe', main).onclick = async () => { const res = $('#setGwRes', main); res.textContent = '测试中…'; try { const d = await api('/gateway/probe', 'POST', {baseUrl: $('#setBase', main).value.trim(), model: $('#setModel', main).value.trim(), apiKey: $('#setKey', main).value.trim()}); res.textContent = d.ok ? '连通 OK：' + (d.reply || '') : '失败：' + d.error; } catch (e) { res.textContent = '失败：' + e.message; } };
+  $('#setGoFw', main).onclick = () => { const box = $('#setConfigMount', main); state.studioTab = 'settings'; const old = state.showFramework; state.showFramework = true; renderStudio(); state.showFramework = old; };
+  const archGo = $('#setArchGo', main); if (archGo) archGo.onclick = async () => {
+    const p = $('#setArchPrompt', main).value.trim(); if (!p) return toast('先写一句描述'); const out = $('#setArchOut', main); out.style.display = 'block'; out.textContent = '生成中…';
+    try { const d = await api('/creatives/architect', 'POST', Object.assign({prompt: p}, state.gateway)); out.textContent = JSON.stringify(d.draft, null, 1); out.dataset.draft = JSON.stringify(d.draft); toast(d.simulated ? '已生成本地骨架' : '已生成骨架'); } catch (e) { out.textContent = '失败：' + e.message; }
+  };
+  const cfgMount = $('#setConfigMount', main); if (cfgMount) renderConfig(cfgMount);
 }
 
 /* ---------- 章节轴 ---------- */
@@ -390,11 +494,11 @@ function renderComponents(main) {
   html += '<div class="panel-head mt"><h2 style="font-size:14px">故事里的组件（' + comps.length + '）</h2><span class="grow"></span><button class="btn sm" id="addSandbox">＋ 新建沙箱组件</button></div>';
   comps.forEach((c, i) => {
     const reg = state.registry.find(r => r.id === c.componentId);
-    html += '<div class="card mt"><h3><span>' + esc(c.name || reg && reg.name || c.componentId) + '</span><span class="chip">' + esc(c.kind || reg && reg.kind || '') + '</span><span class="chip accent">' + esc(c.componentId || 'sandbox') + '</span><span class="grow"></span><button class="btn sm ghost" data-del-comp="' + i + '">删除</button></h3>' +
+    html += '<div class="card mt comp-card" data-comp-idx="' + i + '"><h3><span>' + esc(c.name || reg && reg.name || c.componentId) + '</span><span class="chip">' + esc(c.kind || reg && reg.kind || '') + '</span><span class="chip accent">' + esc(c.componentId || 'sandbox') + '</span><span class="grow"></span><button class="btn sm ghost" data-preview-comp="' + i + '">预览</button><button class="btn sm ghost" data-del-comp="' + i + '">删除</button></h3>' +
       '<div class="row"><label class="f"><span>组件名</span><input type="text" data-cf="name" value="' + esc(c.name || '') + '"></label><label class="f"><span>标题 props.title</span><input type="text" data-cf="title" value="' + esc((c.props || {}).title || '') + '"></label><label class="f"><span>副标题 props.subtitle</span><input type="text" data-cf="subtitle" value="' + esc((c.props || {}).subtitle || '') + '"></label>' +
       '<label class="f"><span>门控 JSON（何时解锁）</span><input type="text" data-cf="gate" value="' + esc(c.gate ? JSON.stringify(c.gate) : '') + '" placeholder="留空=总是显示"></label></div>' +
       (c.sandboxCode !== undefined ? '<label class="f"><span>沙箱 HTML / CSS / JS（只能用 acquireTwApi 白名单读 state）</span><textarea class="mono" data-cf="sandboxCode" style="min-height:130px">' + esc(c.sandboxCode || '') + '</textarea></label>' : '') +
-      '</div>';
+      '<div class="comp-preview" style="display:none"></div></div>';
   });
   main.innerHTML = html;
   $$('[data-use-comp]', main).forEach(b => b.onclick = () => {
@@ -403,6 +507,10 @@ function renderComponents(main) {
   });
   $$('[data-del-comp]', main).forEach(b => b.onclick = () => { st.components.splice(Number(b.dataset.delComp), 1); mutate(); renderStudio(); });
   $('#addSandbox', main).onclick = () => { st.components.push({id: uid('comp'), componentId: 'sandbox', name: '沙箱组件', kind: 'phone_app', props: {title: '沙箱组件'}, gate: null, sandboxCode: '<style>body{font:12px sans-serif;padding:12px}</style><div id="x">loading</div>\n<script>window.acquireTwApi(function(api){ function r(){var s=api.getState();document.getElementById("x").textContent="第 "+s.chapter+" 章 "+s.chapterName;} r(); api.on("turn", r); })</script>'}); mutate(); renderStudio(); };
+  mountCompPreviews(main);
+  // auto-open preview for first phone.mini/opening card to make previews discoverable
+  const firstMini = $$('.comp-card', main).find(x => (x.querySelector('[data-preview-comp]') || {}).dataset && state.story.components[Number(x.querySelector('[data-preview-comp]').dataset.previewComp)].componentId === 'phone.mini');
+  if (firstMini) { const btn = firstMini.querySelector('[data-preview-comp]'); const box = firstMini.querySelector('.comp-preview'); if (box && btn) { box.style.display = 'block'; box.innerHTML = compPreviewHtml(state.story.components[Number(btn.dataset.previewComp)]); } }
   $$('[data-cf]', main).forEach(el => el.addEventListener('change', () => {
     const card = el.closest('.card'); const idx = $$('#studioMain .card', main).indexOf(card) - state.registry.length;
     const c = st.components[$$('[data-del-comp]', main).map(x => card.contains(x)).indexOf(true)];
@@ -414,6 +522,40 @@ function renderComponents(main) {
     else c[f] = el.value;
     mutate();
   }));
+}
+
+function compPreviewHtml(c) {
+  const title = (c.props || {}).title || c.name || '';
+  const sub = (c.props || {}).subtitle || '';
+  const v = state.view || {};
+  const kind = (state.registry.find(r => r.id === c.componentId) || {}).kind || c.kind || '';
+  const av = (name) => '<span class="pav sm">' + esc((name || '?').slice(0, 1)) + '</span>';
+  if (c.componentId === 'opening.flashcards' || c.componentId === 'opening.bookshelf') {
+    return '<div class="cpv-open"><b>' + esc(title || '开场白') + '</b><span>' + esc(sub) + '</span><div class="cpv-cards">' + (v.characters || []).map(ch => '<div class="cpv-fcard"><b>' + esc(ch.name) + '</b><small>' + esc(ch.role || '') + '</small></div>').join('') + '</div></div>';
+  }
+  if (c.componentId === 'status.bar') return '<div class="cpv-bar"><span>' + esc(title || '状态') + '</span>' + (v.vars || []).filter(x => x.inStatusBar).map(x => '<span class="cpv-chip">' + esc(x.text) + '</span>').join('') + '</div>';
+  if (c.componentId === 'phone.moments') return '<div class="cpv-phone"><div class="cpv-ptitle">' + esc(title || '朋友圈') + '</div>' + (v.moments || []).slice(0, 3).map(m => '<div class="cpv-item"><b>' + esc(m.author) + '</b>' + esc(m.text) + '<small>' + esc(m.time || '') + '</small></div>').join('') + '</div>';
+  if (c.componentId === 'phone.album') return '<div class="cpv-phone"><div class="cpv-ptitle">' + esc(title || '相册') + '</div><div class="cpv-thumbs">' + (v.album || []).slice(0, 6).map(a => '<div class="cpv-thumb" style="' + (a.url ? 'background-image:url(\'' + esc(a.url) + '\')' : '') + '">' + esc(a.title || '') + '</div>').join('') + '</div></div>';
+  if (c.componentId === 'phone.chat') { const ids = Object.keys(v.chats || {}).slice(0, 1); return '<div class="cpv-phone"><div class="cpv-ptitle">' + esc(title || '聊天') + '</div>' + ids.map(cid => (v.chats[cid] || []).slice(-3).map(m => '<div class="cpv-msg ' + ((m.from === 'player' || m.from === 'me') ? 'me' : '') + '">' + esc(m.text) + '</div>').join('')).join('') + '</div>'; }
+  if (c.componentId === 'phone.contacts') return '<div class="cpv-phone"><div class="cpv-ptitle">' + esc(title || '通讯录') + '</div>' + (v.contacts || []).map(x => '<div class="cpv-item"><b>' + esc(x.name) + '</b>' + esc(x.role || '') + '</div>').join('') + '</div>';
+  if (c.componentId === 'phone.forum') return '<div class="cpv-phone"><div class="cpv-ptitle">' + esc(title || '论坛') + '</div>' + (v.forum || []).map(p2 => '<div class="cpv-item"><b>' + esc(p2.title) + '</b>' + esc(p2.body || '') + '</div>').join('') + '</div>';
+  if (c.componentId === 'phone.music') return '<div class="cpv-phone"><div class="cpv-ptitle">' + esc(title || '音乐') + '</div><div class="cpv-item"><b>正在播放</b>暂无音源（在「资产触发」接入音频资产）</div></div>';
+  if (c.componentId === 'phone.mini') return '<div class="cpv-mini"><div class="cpv-mini-title">小手机 · 废土小手机</div><div class="cpv-mini-phone"><div class="cpv-mini-bg"></div><div class="cpv-mini-status">真实时间 · 🐩 踢球</div><div class="cpv-mini-grid">' + ['微信', '论坛', '相片', '照相机', '电话', '音乐', '派单'].map(n => '<span>' + n + '</span>').join('') + '</div><div class="cpv-mini-ai">AI</div></div><small class="muted">实时预览在「玩家视图」；这里显示占位小手机</small></div>';
+  if (c.sandboxCode !== undefined) return '<iframe class="cpv-sandbox" sandbox="allow-scripts" src="sandbox.html" data-preview-sandbox="' + state.story.components.indexOf(c) + '"></iframe>';
+  return '<div class="cpv-empty">这个组件暂无内置预览' + (kind ? '（' + esc(kind) + '）' : '') + '</div>';
+}
+function mountCompPreviews(main) {
+  // sandbox previews: send state once loaded
+  $$('iframe[data-preview-sandbox]', main).forEach(fr => {
+    const idx = Number(fr.dataset.previewSandbox); const c = state.story.components[idx]; if (!c) return;
+    const send = () => { try { fr.contentWindow.postMessage({type: 'tw-sandbox-init', code: c.sandboxCode || '', state: sandboxState()}, '*'); } catch (e) {} };
+    fr.addEventListener('load', () => setTimeout(send, 150));
+  });
+  $$('[data-preview-comp]', main).forEach(b => b.onclick = () => {
+    const idx = Number(b.dataset.previewComp); const c = state.story.components[idx]; if (!c) return;
+    const box = b.closest('.card').querySelector('.comp-preview'); if (!box) return;
+    box.innerHTML = compPreviewHtml(c); box.style.display = box.style.display === 'none' ? 'block' : 'none'; if (box.style.display !== 'none') mountCompPreviews({ querySelectorAll: (q) => box.querySelectorAll(q) });
+  });
 }
 
 /* ---------- 故事配置 ---------- */
@@ -547,8 +689,6 @@ function renderChat() {
   view.innerHTML =
     '<div class="chat-col"><div class="col-head"><strong>试聊</strong><span class="chip accent">第 ' + esc(state.save.state.chapter) + ' 章 ' + esc(chapterOf(state.save.state.chapter)?.name || '') + '</span><span class="grow"></span><button class="btn sm ghost" id="resetSave">新存档</button></div>' +
     '<div class="probar" id="proBar">' + proBarHtml() + '</div>' +
-    '<div class="gwbar"><span class="state ' + (state.gateway.baseUrl && state.gateway.model ? '' : 'sim') + '">' + (state.gateway.baseUrl && state.gateway.model ? '网关模式' : '本地模拟（未配网关）') + '</span>' +
-    '<input id="gwBase" placeholder="Base URL e.g. http://127.0.0.1:8791/v1" value="' + esc(state.gateway.baseUrl) + '"><input id="gwModel" placeholder="model" value="' + esc(state.gateway.model) + '" style="max-width:130px"><input class="key" type="password" id="gwKey" placeholder="api key（可空）" value="' + esc(state.gateway.apiKey) + '"><button class="btn sm" id="gwSave">保存</button></div>' +
     '<div class="scroll" id="chatScroll"><div class="turn-meta">第 1 章开场已解锁：' + esc(((state.view && state.view.characters) || []).map(c => c.name).join('、')) + '。发一句话推进剧情；状态由规则引擎校验落库。</div>' +
     msgs.map(m => {
       if (m.kind === 'wxgame') return '<div class="sysbubble">🎲 ' + esc(m.text || '') + '</div>';
@@ -564,7 +704,7 @@ function renderChat() {
 
   const sc = $('#chatScroll'); if (sc) sc.scrollTop = sc.scrollHeight;
   bindProBar(view);
-  $('#gwSave').onclick = () => { state.gateway = {baseUrl: $('#gwBase').value.trim(), model: $('#gwModel').value.trim(), apiKey: $('#gwKey').value.trim()}; saveJSON('gateway', state.gateway); renderChat(); toast('网关已保存到本机'); };
+  /* gateway config moved to 设置 → 网关 */
   $('#resetSave').onclick = async () => {
     if (!confirm('新建一个存档？当前进度会保留在旧存档中。')) return;
     const d = await api('/stories/' + state.storyId + '/saves', 'POST', {});

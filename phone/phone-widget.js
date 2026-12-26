@@ -87,7 +87,7 @@
 .twp-cam-view{width:calc(420 * var(--u));height:calc(420 * var(--u));border-radius:calc(36 * var(--u));border:calc(4 * var(--u)) solid #f0d3dc;background:#fbeef2;display:flex;align-items:center;justify-content:center;font-size:calc(64 * var(--u));color:#c9a3b0}
 .twp-cam-shut{width:calc(120 * var(--u));height:calc(120 * var(--u));border-radius:50%;border:calc(8 * var(--u)) solid #f3c6d4;background:#fff;font-size:calc(26 * var(--u));color:#a0667a;cursor:pointer}
 .twp-vars{display:flex;flex-wrap:wrap;gap:calc(12 * var(--u))}
-.twp-plus{position:absolute;right:calc(30 * var(--u));bottom:calc(250 * var(--u));z-index:15;width:calc(88 * var(--u));height:calc(88 * var(--u));border-radius:50%;border:calc(3 * var(--u)) solid #f0d3dc;background:#fff;color:#c98aa0;font-size:calc(48 * var(--u));line-height:1;cursor:pointer;box-shadow:0 calc(4 * var(--u)) calc(16 * var(--u)) rgba(160,110,130,.25);display:flex;align-items:center;justify-content:center}
+.twp-head-games{border:1px solid #f0d3dc;background:#fff;color:#a0667a;border-radius:calc(999 * var(--u));padding:calc(10 * var(--u)) calc(22 * var(--u));font-size:calc(24 * var(--u));cursor:pointer;font-weight:600;white-space:nowrap;box-shadow:calc(2 * var(--u)) calc(2 * var(--u)) calc(8 * var(--u)) rgba(160,110,130,.18)}
 .twp-games{position:absolute;left:0;right:0;bottom:0;top:0;z-index:20;display:none}
 .twp-games.show{display:block;background:rgba(20,12,20,.35)}
 `;
@@ -190,7 +190,7 @@
       state.openApp = app;
       const p = panelHtml(app, state.view);
       panel.style.display = 'flex';
-      panel.innerHTML = '<div class="twp-panel-head"><img src="' + BASE + app.icon + '" alt=""><b>' + esc(app.name) + '</b><button class="twp-close" data-tw-close aria-label="返回">×</button></div><div class="twp-panel-body" data-tw-body>' + p.bodyHtml + '</div>' + (app.id === 'wechat' ? '<button class="twp-plus" id="twpPlus" type="button" aria-label="微信+号 · 小游戏">＋</button>' : '') + (p.compose ? '<div class="twp-compose" data-tw-compose>' + p.compose + '</div>' : '');
+      panel.innerHTML = '<div class="twp-panel-head"><img src="' + BASE + app.icon + '" alt=""><b>' + esc(app.name) + '</b>' + (app.id === 'wechat' ? '<button class="twp-head-games" id="twpPlus" type="button" aria-label="微信+号 · 小游戏">＋ 小游戏</button>' : '') + '<button class="twp-close" data-tw-close aria-label="返回">×</button></div><div class="twp-panel-body" data-tw-body>' + p.bodyHtml + '</div>' + (p.compose ? '<div class="twp-compose" data-tw-compose>' + p.compose + '</div>' : '');
       panel.querySelector('[data-tw-close]').onclick = (e) => { e.stopPropagation(); closePanel(); };
       if (app.id === 'wechat') {
         const plus = panel.querySelector('#twpPlus');
