@@ -98,3 +98,12 @@ python3 server.py --port 18765
 - **§15 后端主动消息**：`proactiveJobs`/`proactiveLog` 存存档；`schedule_proactive`（手动预约/去重）、`fire_proactive`（落库到小手机 `chats` 或主楼、未读计数、免打扰/日上限/连续 3 条未读暂停、未解锁角色 0 剧透）、`proactive_tick`（server daemon worker 每 30s 扫到期）、`ack_proactive`（已读）。试聊页顶部「主动消息」条可预约/立即发。
 - **AI 自主调度**：生成 Agent 多一个工具 `schedule_followup({characterId, afterMinutes, brief})`（也兼容 `<预约 角色, 分钟, 方向>` 标签）；流水线在正文校验后把提案过规则（角色必须已解锁、同轮同角色同 brief 去重、afterMinutes 夹在 1–30 分钟、brief 必填），通过的写入 `proactiveJobs`（`source:"ai"`），到点照常由 worker 生成落库；未通过的写入 `turn.followups` 与调度单日志。无字段不调度。
 - **渐进人格**：角色可加 `stages:[{minChapter?, minAffection?, note, fewShot?[]}]`；组提示词时只注入当前阶段命中的 `note`/`fewShot`，防提示词膨胀；剧情阶段变动后自动切换。
+
+
+## 16. 微信小游戏（+ 面板进入，角色陪玩，结算系统气泡）
+
+- **入口**：小手机 →「微信」面板右下 **＋** → 6 个玩法（猜拳 / 抽卡 / 答题 / 红包 / 一起听歌 / 位置共享），图标用 `phone/icons/wx-*.png`（从用户贴纸图裁切去白底）。
+- **陪玩**：`POST /api/stories/:id/saves/:sid/wxgame/play {game, charId, gateway?, ...}` → 用角色人设/口癖 + 渐进阶段 `stages.note/fewShot` + 最近同角色对局摘要（防重复）让模型说一句 30 字内台词；未解锁角色拒绝（400，零剧透）；无网关/失败由前端 `fallbackLine` 本地台词兜底。`_llm_edit` 预算下限 400 tokens、空回复自动重试一次。
+- **结算**：`POST .../wxgame/settle {game, charId, line, summary, ...}` → 写入存档 `messages[kind=wxgame]` + `wxGameHistory` + `gameLog`（只保留最近 10 局摘要防重复）；**不进 `memoryStruct`/长期记忆/人物状态本**。
+- **提示词插入**：下一轮 `run_turn` 的 Assemble messages 里，历史之后、玩家输入之前，插一段低权重 `system`「以下是最近几局微信小游戏的结果，仅供参考，不当设定用」+ 最近 4 条结算文本——只进对话历史，不改设定。
+- **人格**：陪玩台词走 `char_stage` 当前阶段（章节/亲密度）的 `note`/`fewShot`；`schedule_followup` 同款规则。
